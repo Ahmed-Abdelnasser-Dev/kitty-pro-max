@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use kpm_core::{
-    CockpitSnapshot, DaemonCommand, DaemonResponse, FolderSuggestion, LayoutPreset, PaneRole,
-    PaneState, WorkspaceState,
+    CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, FolderSuggestion, LayoutPreset,
+    PaneRole, PaneState, WorkspaceState,
 };
 
 #[test]
@@ -23,6 +23,43 @@ fn ipc_commands_and_snapshot_round_trip_as_ndjson() {
         },
         DaemonCommand::RefreshFolderSuggestions,
         DaemonCommand::RegisterChromeWindow { window_id: 99 },
+        DaemonCommand::FocusPane {
+            pane_id: "pane-3".into(),
+        },
+        DaemonCommand::RenameWorkspace {
+            workspace_id: "ws-1".into(),
+            name: "Renamed Workspace".into(),
+        },
+        DaemonCommand::ChangeWorkspaceFolder {
+            workspace_id: "ws-1".into(),
+            root_dir: PathBuf::from("/home/user/Projects/new-root"),
+        },
+        DaemonCommand::RemoveWorkspace {
+            workspace_id: "ws-2".into(),
+            force: false,
+        },
+        DaemonCommand::AddPane {
+            workspace_id: "ws-1".into(),
+            role: PaneRole::Claude,
+        },
+        DaemonCommand::RenamePane {
+            workspace_id: "ws-1".into(),
+            pane_id: "pane-1".into(),
+            title: "API Logs".into(),
+        },
+        DaemonCommand::SwapMainPane {
+            workspace_id: "ws-1".into(),
+            pane_id: "pane-2".into(),
+        },
+        DaemonCommand::ToggleMagnifyPane {
+            workspace_id: "ws-1".into(),
+            pane_id: "pane-2".into(),
+        },
+        DaemonCommand::ClosePane {
+            workspace_id: "ws-1".into(),
+            pane_id: "pane-2".into(),
+            force: true,
+        },
     ];
 
     for cmd in commands {
@@ -64,6 +101,19 @@ fn ipc_commands_and_snapshot_round_trip_as_ndjson() {
     let responses = vec![
         DaemonResponse::Snapshot(snapshot),
         DaemonResponse::Ok,
+        DaemonResponse::ConfirmRequired {
+            target: ConfirmTarget::Pane {
+                workspace_id: "ws-1".into(),
+                pane_id: "pane-1".into(),
+            },
+            reason: "Active child process running".into(),
+        },
+        DaemonResponse::ConfirmRequired {
+            target: ConfirmTarget::Workspace {
+                workspace_id: "ws-1".into(),
+            },
+            reason: "Workspace has active processes".into(),
+        },
         DaemonResponse::Error {
             message: "workspace not found".into(),
         },

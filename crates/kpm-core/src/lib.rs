@@ -14,7 +14,8 @@ pub use domain::{
 };
 pub use fake_kitty::FakeKittyPort;
 pub use ipc::{
-    CockpitSnapshot, DaemonCommand, DaemonResponse, FolderSuggestion, PaneState, WorkspaceState,
+    CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, FolderSuggestion, PaneState,
+    WorkspaceState,
 };
 pub use kitty_cli::{CommandOutput, KittyCliPort, ProcessRunner, SystemProcessRunner};
 pub use kitty_port::KittyPort;

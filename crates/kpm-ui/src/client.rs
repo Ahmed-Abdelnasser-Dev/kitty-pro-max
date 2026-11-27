@@ -99,7 +99,12 @@ impl PaneApp for DockApp {
 
 /// Connects to `kpm-daemon` over `socket_path` and runs the interactive vertical **Workspace** rail.
 pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
-    run_pane(socket_path, RailApp::new(Theme::from_env())).await
+    run_rail_with_theme(socket_path, Theme::from_env()).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the rail with an explicit `Theme`.
+pub async fn run_rail_with_theme(socket_path: &Path, theme: Theme) -> anyhow::Result<()> {
+    run_pane(socket_path, RailApp::new(theme)).await
 }
 
 /// Connects to `kpm-daemon` over `socket_path` and runs the single-line Bottom Telemetry Dock.

@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use kpm_ui::client::{run_dock, run_rail};
+use kpm_ui::client::{run_dock, run_rail_with_theme};
+use kpm_ui::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum UiRole {
@@ -19,13 +20,21 @@ struct Cli {
     /// Path to `kpm-daemon`'s Unix domain socket.
     #[arg(long)]
     socket: PathBuf,
+
+    /// Use ASCII fallback glyphs instead of Unicode/Nerd Font icons.
+    #[arg(long)]
+    ascii: bool,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    let mut theme = Theme::from_env();
+    if cli.ascii {
+        theme = theme.with_ascii(true);
+    }
     match cli.role {
-        UiRole::Rail => run_rail(&cli.socket).await,
+        UiRole::Rail => run_rail_with_theme(&cli.socket, theme).await,
         UiRole::Dock => run_dock(&cli.socket).await,
     }
 }
