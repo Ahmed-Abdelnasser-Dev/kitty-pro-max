@@ -2,8 +2,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use crate::domain::{
-    CockpitOsWindow, KittyError, LaunchDockRequest, LaunchPaneRequest, LaunchWorkspaceRequest,
-    LayoutPreset, PaneSnapshot, WorkspaceSnapshot,
+    CockpitOsWindow, ForegroundProcess, KittyError, LaunchDockRequest, LaunchPaneRequest,
+    LaunchWorkspaceRequest, LayoutPreset, PaneSnapshot, WorkspaceSnapshot,
 };
 use crate::kitty_port::KittyPort;
 
@@ -73,6 +73,42 @@ impl FakeKittyPort {
             .split_biases
             .get(&window_id)
             .copied()
+    }
+
+    /// Simulates an active child process (or return to idle shell prompt) inside a **Pane** window.
+    pub fn set_pane_active_child(
+        &self,
+        window_id: u64,
+        cmdline: Option<Vec<String>>,
+    ) -> Result<(), KittyError> {
+        let mut state = self.state.lock().expect("fake kitty mutex");
+        let Some(pane) = state
+            .workspaces
+            .iter_mut()
+            .flat_map(|ws| ws.panes.iter_mut())
+            .find(|p| p.id == window_id)
+        else {
+            return Err(KittyError::NotFound {
+                kind: "pane",
+                id: window_id,
+            });
+        };
+
+        match cmdline {
+            Some(args) => {
+                pane.at_prompt = false;
+                pane.foreground_processes = vec![ForegroundProcess {
+                    pid: 90_000 + window_id as u32,
+                    cwd: pane.cwd.clone(),
+                    cmdline: args,
+                }];
+            }
+            None => {
+                pane.at_prompt = true;
+                pane.foreground_processes.clear();
+            }
+        }
+        Ok(())
     }
 
     fn alloc_id(state: &mut FakeState) -> u64 {

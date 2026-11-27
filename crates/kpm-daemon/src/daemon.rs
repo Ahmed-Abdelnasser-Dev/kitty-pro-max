@@ -3,9 +3,10 @@ use std::path::PathBuf;
 
 use anyhow::Context;
 use kpm_core::{
-    CockpitOsWindow, CockpitSnapshot, DaemonCommand, DaemonResponse, FolderSuggestion, KittyError,
-    KittyPort, LaunchDockRequest, LaunchPaneRequest, LaunchWorkspaceRequest, LayoutPreset, Pane,
-    PaneRole, PaneSnapshot, PaneState, SplitLocation, Workspace, WorkspaceSnapshot, WorkspaceState,
+    CockpitOsWindow, CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse,
+    FolderSuggestion, KittyError, KittyPort, LaunchDockRequest, LaunchPaneRequest,
+    LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot, PaneState, SplitLocation,
+    Workspace, WorkspaceSnapshot, WorkspaceState,
 };
 
 use crate::folders::{
@@ -54,6 +55,7 @@ pub struct DaemonEngine<K: KittyPort> {
     folder_suggestions: Vec<FolderSuggestion>,
     chrome_window_ids: HashSet<u64>,
     live_pane_snapshots: HashMap<u64, PaneSnapshot>,
+    live_stack_workspaces: HashSet<String>,
     revision: u64,
 }
 
@@ -74,6 +76,7 @@ impl<K: KittyPort> DaemonEngine<K> {
             folder_suggestions,
             chrome_window_ids,
             live_pane_snapshots: HashMap::new(),
+            live_stack_workspaces: HashSet::new(),
             revision: 1,
         };
 
@@ -135,9 +138,7 @@ impl<K: KittyPort> DaemonEngine<K> {
                             .and_then(|wid| self.live_pane_snapshots.get(&wid));
                         PaneState {
                             id: p.id.clone(),
-                            title: live
-                                .map(|s| s.title.clone())
-                                .unwrap_or_else(|| p.title.clone()),
+                            title: p.title.clone(),
                             role: p.role.clone(),
                             kitty_window_id: p.kitty_window_id,
                             cwd: live.and_then(|s| s.cwd.clone()).or_else(|| p.cwd.clone()),
@@ -148,12 +149,18 @@ impl<K: KittyPort> DaemonEngine<K> {
                     })
                     .collect();
 
+                let effective_layout = if self.live_stack_workspaces.contains(&ws.id) {
+                    LayoutPreset::Focus
+                } else {
+                    ws.layout
+                };
+
                 WorkspaceState {
                     id: ws.id.clone(),
                     name: ws.name.clone(),
                     root_dir: ws.root_dir.clone(),
                     kitty_tab_id: ws.kitty_tab_id,
-                    layout: ws.layout,
+                    layout: effective_layout,
                     is_active,
                     panes,
                 }
@@ -186,32 +193,10 @@ impl<K: KittyPort> DaemonEngine<K> {
                 }
             }
             DaemonCommand::SwitchWorkspace { workspace_id } => {
-                match self.switch_workspace(&workspace_id) {
-                    Ok(()) => CommandOutcome {
-                        response: DaemonResponse::Ok,
-                        mutated: true,
-                    },
-                    Err(err) => CommandOutcome {
-                        response: DaemonResponse::Error {
-                            message: err.to_string(),
-                        },
-                        mutated: false,
-                    },
-                }
+                outcome_from_result(self.switch_workspace(&workspace_id))
             }
             DaemonCommand::CreateWorkspace { root_dir, name } => {
-                match self.create_workspace(root_dir, name) {
-                    Ok(()) => CommandOutcome {
-                        response: DaemonResponse::Ok,
-                        mutated: true,
-                    },
-                    Err(err) => CommandOutcome {
-                        response: DaemonResponse::Error {
-                            message: err.to_string(),
-                        },
-                        mutated: false,
-                    },
-                }
+                outcome_from_result(self.create_workspace(root_dir, name))
             }
             DaemonCommand::RefreshFolderSuggestions => {
                 self.folder_suggestions = discover_folder_suggestions(&self.config.seed_roots);
@@ -229,6 +214,39 @@ impl<K: KittyPort> DaemonEngine<K> {
                     mutated: true,
                 }
             }
+            DaemonCommand::FocusPane { pane_id } => outcome_from_result(self.focus_pane(&pane_id)),
+            DaemonCommand::RenameWorkspace { workspace_id, name } => {
+                outcome_from_result(self.rename_workspace(&workspace_id, &name))
+            }
+            DaemonCommand::ChangeWorkspaceFolder {
+                workspace_id,
+                root_dir,
+            } => outcome_from_result(self.change_workspace_folder(&workspace_id, root_dir)),
+            DaemonCommand::RemoveWorkspace {
+                workspace_id,
+                force,
+            } => outcome_or_confirm(self.remove_workspace(&workspace_id, force)),
+            DaemonCommand::AddPane { workspace_id, role } => {
+                outcome_from_result(self.add_pane(&workspace_id, role))
+            }
+            DaemonCommand::RenamePane {
+                workspace_id,
+                pane_id,
+                title,
+            } => outcome_from_result(self.rename_pane(&workspace_id, &pane_id, &title)),
+            DaemonCommand::SwapMainPane {
+                workspace_id,
+                pane_id,
+            } => outcome_from_result(self.swap_main_pane(&workspace_id, &pane_id)),
+            DaemonCommand::ToggleMagnifyPane {
+                workspace_id,
+                pane_id,
+            } => outcome_from_result(self.toggle_magnify_pane(&workspace_id, &pane_id)),
+            DaemonCommand::ClosePane {
+                workspace_id,
+                pane_id,
+                force,
+            } => outcome_or_confirm(self.close_pane(&workspace_id, &pane_id, force)),
         }
     }
 
@@ -500,6 +518,315 @@ impl<K: KittyPort> DaemonEngine<K> {
         Ok(())
     }
 
+    fn focus_pane(&mut self, pane_id: &str) -> anyhow::Result<()> {
+        let (ws_idx, pane_idx) = self.find_pane_indices(None, pane_id)?;
+        let ws_id = self.workspaces[ws_idx].id.clone();
+
+        if let Some(wid) = self.workspaces[ws_idx].panes[pane_idx].kitty_window_id {
+            match self.kitty.focus_pane(wid) {
+                Ok(()) => {}
+                Err(KittyError::NotFound { .. }) => {
+                    self.switch_workspace(&ws_id)?;
+                    return Ok(());
+                }
+                Err(err) => return Err(err.into()),
+            }
+        } else {
+            self.switch_workspace(&ws_id)?;
+            return Ok(());
+        }
+
+        self.active_workspace_id = Some(ws_id);
+        self.persist()?;
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn rename_workspace(&mut self, workspace_id: &str, name: &str) -> anyhow::Result<()> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("workspace name cannot be empty");
+        }
+        let ws_idx = self.find_workspace_index(workspace_id)?;
+        if let Some(tab_id) = self.workspaces[ws_idx].kitty_tab_id {
+            ignore_not_found(self.kitty.rename_workspace(tab_id, trimmed))?;
+        }
+        self.workspaces[ws_idx].name = trimmed.to_string();
+        self.persist()?;
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn change_workspace_folder(
+        &mut self,
+        workspace_id: &str,
+        root_dir: PathBuf,
+    ) -> anyhow::Result<()> {
+        let raw_trimmed = root_dir.to_string_lossy().trim().to_string();
+        if raw_trimmed.is_empty() {
+            anyhow::bail!("workspace folder path cannot be empty");
+        }
+        let expanded = expand_tilde(&PathBuf::from(raw_trimmed), self.config.home_dir.as_deref());
+        let ws_idx = self.find_workspace_index(workspace_id)?;
+        self.workspaces[ws_idx].root_dir = expanded;
+        self.persist()?;
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn add_pane(&mut self, workspace_id: &str, role: PaneRole) -> anyhow::Result<()> {
+        let ws_idx = self.find_workspace_index(workspace_id)?;
+        let (title, command) = role_defaults(&role);
+        let cwd = self.workspaces[ws_idx].root_dir.clone();
+        let bias = self.workspaces[ws_idx].layout.primary_bias_percent();
+        let new_pane_id = self.next_pane_id();
+
+        let launched_wid = match self.workspaces[ws_idx].kitty_tab_id {
+            Some(tab_id) => {
+                match self.kitty.launch_pane(&LaunchPaneRequest {
+                    tab_id,
+                    title: Some(title.clone()),
+                    cwd: Some(cwd.clone()),
+                    location: SplitLocation::VSplit,
+                    bias_percent: bias,
+                    command: command.clone(),
+                    env: vec![],
+                    keep_focus: false,
+                }) {
+                    Ok(wid) => Some(wid),
+                    Err(KittyError::NotFound { .. }) => None,
+                    Err(err) => return Err(err.into()),
+                }
+            }
+            None => None,
+        };
+
+        let wid = match launched_wid {
+            Some(wid) => wid,
+            None => {
+                let ws_name = self.workspaces[ws_idx].name.clone();
+                let wid = self.kitty.launch_workspace(&LaunchWorkspaceRequest {
+                    title: ws_name,
+                    cwd: Some(cwd.clone()),
+                    pane_title: Some(title.clone()),
+                    command,
+                    env: vec![],
+                    keep_focus: false,
+                })?;
+                let tab_id = self.find_tab_id_for_window(wid)?;
+                self.workspaces[ws_idx].kitty_tab_id = tab_id;
+                wid
+            }
+        };
+
+        self.workspaces[ws_idx].panes.push(Pane {
+            id: new_pane_id,
+            title,
+            role,
+            kitty_window_id: Some(wid),
+            cwd: Some(cwd),
+        });
+        self.active_workspace_id = Some(workspace_id.to_string());
+        self.persist()?;
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn rename_pane(
+        &mut self,
+        workspace_id: &str,
+        pane_id: &str,
+        title: &str,
+    ) -> anyhow::Result<()> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            anyhow::bail!("pane title cannot be empty");
+        }
+        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+        if let Some(wid) = self.workspaces[ws_idx].panes[pane_idx].kitty_window_id {
+            ignore_not_found(self.kitty.rename_pane(wid, trimmed))?;
+        }
+        self.workspaces[ws_idx].panes[pane_idx].title = trimmed.to_string();
+        self.persist()?;
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn swap_main_pane(&mut self, workspace_id: &str, pane_id: &str) -> anyhow::Result<()> {
+        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+        let wid = self.workspaces[ws_idx].panes[pane_idx]
+            .kitty_window_id
+            .context("pane has no live kitty window")?;
+        self.kitty.swap_main(wid)?;
+
+        let pane = self.workspaces[ws_idx].panes.remove(pane_idx);
+        self.workspaces[ws_idx].panes.insert(0, pane);
+        self.active_workspace_id = Some(workspace_id.to_string());
+        self.persist()?;
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn toggle_magnify_pane(&mut self, workspace_id: &str, pane_id: &str) -> anyhow::Result<()> {
+        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+        let wid = self.workspaces[ws_idx].panes[pane_idx]
+            .kitty_window_id
+            .context("pane has no live kitty window")?;
+        if !self.live_stack_workspaces.contains(workspace_id) {
+            self.kitty.focus_pane(wid)?;
+        }
+        self.kitty.toggle_stack(wid)?;
+        self.active_workspace_id = Some(workspace_id.to_string());
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn remove_workspace(&mut self, workspace_id: &str, force: bool) -> anyhow::Result<CommandOutcome> {
+        if !force {
+            self.sync_from_kitty()?;
+            let ws_idx = self.find_workspace_index(workspace_id)?;
+            let has_active_child = self.workspaces[ws_idx].panes.iter().any(|p| {
+                p.kitty_window_id.is_some_and(|wid| {
+                    self.live_pane_snapshots
+                        .get(&wid)
+                        .is_some_and(PaneSnapshot::has_active_child_process)
+                })
+            });
+            if has_active_child {
+                return Ok(CommandOutcome {
+                    response: DaemonResponse::ConfirmRequired {
+                        target: ConfirmTarget::Workspace {
+                            workspace_id: workspace_id.to_string(),
+                        },
+                        reason: format!(
+                            "Workspace '{}' has active running processes",
+                            self.workspaces[ws_idx].name
+                        ),
+                    },
+                    mutated: false,
+                });
+            }
+        }
+
+        let ws_idx = self.find_workspace_index(workspace_id)?;
+        let removed = self.workspaces.remove(ws_idx);
+        self.live_stack_workspaces.remove(workspace_id);
+        if let Some(tab_id) = removed.kitty_tab_id {
+            ignore_not_found(self.kitty.close_workspace(tab_id))?;
+        }
+
+        if self.active_workspace_id.as_deref() == Some(workspace_id) {
+            let next_ws = self
+                .workspaces
+                .get(ws_idx)
+                .or_else(|| self.workspaces.last())
+                .cloned();
+            self.active_workspace_id = next_ws.as_ref().map(|w| w.id.clone());
+            if let Some(next) = next_ws
+                && let Some(next_tab) = next.kitty_tab_id
+            {
+                let _ = self.kitty.focus_workspace(next_tab);
+            }
+        }
+
+        self.persist()?;
+        let _ = self.sync_from_kitty();
+        self.revision += 1;
+        Ok(CommandOutcome {
+            response: DaemonResponse::Ok,
+            mutated: true,
+        })
+    }
+
+    fn close_pane(
+        &mut self,
+        workspace_id: &str,
+        pane_id: &str,
+        force: bool,
+    ) -> anyhow::Result<CommandOutcome> {
+        if !force {
+            self.sync_from_kitty()?;
+            let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+            let pane = &self.workspaces[ws_idx].panes[pane_idx];
+            let has_active_child = pane.kitty_window_id.is_some_and(|wid| {
+                self.live_pane_snapshots
+                    .get(&wid)
+                    .is_some_and(PaneSnapshot::has_active_child_process)
+            });
+            if has_active_child {
+                return Ok(CommandOutcome {
+                    response: DaemonResponse::ConfirmRequired {
+                        target: ConfirmTarget::Pane {
+                            workspace_id: workspace_id.to_string(),
+                            pane_id: pane_id.to_string(),
+                        },
+                        reason: format!("Pane '{}' has an active running process", pane.title),
+                    },
+                    mutated: false,
+                });
+            }
+        }
+
+        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+        let removed = self.workspaces[ws_idx].panes.remove(pane_idx);
+        if let Some(wid) = removed.kitty_window_id {
+            ignore_not_found(self.kitty.close_pane(wid))?;
+        }
+        if self.workspaces[ws_idx].panes.is_empty() {
+            self.workspaces[ws_idx].kitty_tab_id = None;
+            self.live_stack_workspaces.remove(workspace_id);
+        }
+
+        self.persist()?;
+        let _ = self.sync_from_kitty();
+        self.revision += 1;
+        Ok(CommandOutcome {
+            response: DaemonResponse::Ok,
+            mutated: true,
+        })
+    }
+
+    fn find_workspace_index(&self, workspace_id: &str) -> anyhow::Result<usize> {
+        self.workspaces
+            .iter()
+            .position(|ws| ws.id == workspace_id)
+            .with_context(|| format!("workspace '{workspace_id}' not found"))
+    }
+
+    fn find_pane_indices(
+        &self,
+        workspace_id: Option<&str>,
+        pane_id: &str,
+    ) -> anyhow::Result<(usize, usize)> {
+        if let Some(ws_id) = workspace_id {
+            let ws_idx = self.find_workspace_index(ws_id)?;
+            let pane_idx = self.workspaces[ws_idx]
+                .panes
+                .iter()
+                .position(|p| p.id == pane_id)
+                .with_context(|| format!("pane '{pane_id}' not found in workspace '{ws_id}'"))?;
+            return Ok((ws_idx, pane_idx));
+        }
+
+        self.workspaces
+            .iter()
+            .enumerate()
+            .find_map(|(wi, ws)| {
+                ws.panes
+                    .iter()
+                    .position(|p| p.id == pane_id)
+                    .map(|pi| (wi, pi))
+            })
+            .with_context(|| format!("pane '{pane_id}' not found"))
+    }
+
     fn sync_from_kitty(&mut self) -> anyhow::Result<()> {
         let os_windows = self.kitty.ls().context("querying kitty ls")?;
         let tabs_by_id: HashMap<u64, WorkspaceSnapshot> = os_windows
@@ -509,7 +836,13 @@ impl<K: KittyPort> DaemonEngine<K> {
             .collect();
 
         self.live_pane_snapshots.clear();
+        self.live_stack_workspaces.clear();
         let mut active_tab_workspace_id: Option<String> = None;
+        let mut used_pane_ids: HashSet<String> = self
+            .workspaces
+            .iter()
+            .flat_map(|ws| ws.panes.iter().map(|p| p.id.clone()))
+            .collect();
 
         for ws in &mut self.workspaces {
             let Some(tab_id) = ws.kitty_tab_id else {
@@ -522,6 +855,9 @@ impl<K: KittyPort> DaemonEngine<K> {
             if tab.is_active {
                 active_tab_workspace_id = Some(ws.id.clone());
             }
+            if tab.layout == "stack" {
+                self.live_stack_workspaces.insert(ws.id.clone());
+            }
 
             let content_panes: Vec<&PaneSnapshot> = tab
                 .panes
@@ -533,31 +869,41 @@ impl<K: KittyPort> DaemonEngine<K> {
                 self.live_pane_snapshots.insert(snap.id, (*snap).clone());
             }
 
-            let live_ids: HashSet<u64> = content_panes.iter().map(|p| p.id).collect();
-            ws.panes
-                .retain(|p| p.kitty_window_id.is_some_and(|wid| live_ids.contains(&wid)));
+            let mut existing_by_wid: HashMap<u64, Pane> = ws
+                .panes
+                .drain(..)
+                .filter_map(|p| p.kitty_window_id.map(|wid| (wid, p)))
+                .collect();
 
+            let mut synced_panes = Vec::with_capacity(content_panes.len());
             for snap in content_panes {
-                if let Some(existing) = ws
-                    .panes
-                    .iter_mut()
-                    .find(|p| p.kitty_window_id == Some(snap.id))
-                {
-                    existing.title = snap.title.clone();
+                if let Some(mut existing) = existing_by_wid.remove(&snap.id) {
+                    if (snap.title_overridden && !snap.title.trim().is_empty())
+                        || existing.title.trim().is_empty()
+                    {
+                        existing.title = snap.title.clone();
+                    }
                     if snap.cwd.is_some() {
                         existing.cwd = snap.cwd.clone();
                     }
+                    synced_panes.push(existing);
                 } else {
-                    let next_id = next_pane_id_from_workspaces(&[], &ws.panes);
-                    ws.panes.push(Pane {
+                    let next_id = next_pane_id_from_used(&used_pane_ids);
+                    used_pane_ids.insert(next_id.clone());
+                    synced_panes.push(Pane {
                         id: next_id,
-                        title: snap.title.clone(),
+                        title: if snap.title.trim().is_empty() {
+                            "Shell".into()
+                        } else {
+                            snap.title.clone()
+                        },
                         role: PaneRole::Shell,
                         kitty_window_id: Some(snap.id),
                         cwd: snap.cwd.clone(),
                     });
                 }
             }
+            ws.panes = synced_panes;
         }
 
         if let Some(id) = active_tab_workspace_id {
@@ -612,18 +958,62 @@ impl IntoTabsExt for CockpitOsWindow {
     }
 }
 
-fn next_pane_id_from_workspaces(workspaces: &[Workspace], extra_panes: &[Pane]) -> String {
-    let used: HashSet<&str> = workspaces
-        .iter()
-        .flat_map(|ws| ws.panes.iter().map(|p| p.id.as_str()))
-        .chain(extra_panes.iter().map(|p| p.id.as_str()))
-        .collect();
+fn outcome_from_result(result: anyhow::Result<()>) -> CommandOutcome {
+    outcome_or_confirm(result.map(|()| CommandOutcome {
+        response: DaemonResponse::Ok,
+        mutated: true,
+    }))
+}
+
+fn outcome_or_confirm(result: anyhow::Result<CommandOutcome>) -> CommandOutcome {
+    match result {
+        Ok(outcome) => outcome,
+        Err(err) => CommandOutcome {
+            response: DaemonResponse::Error {
+                message: err.to_string(),
+            },
+            mutated: false,
+        },
+    }
+}
+
+fn ignore_not_found(res: Result<(), KittyError>) -> Result<(), KittyError> {
+    match res {
+        Ok(()) | Err(KittyError::NotFound { .. }) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+fn role_defaults(role: &PaneRole) -> (String, Vec<String>) {
+    match role {
+        PaneRole::Shell => ("Shell".into(), Vec::new()),
+        PaneRole::Claude => ("Claude".into(), vec!["claude".into()]),
+        PaneRole::Gemini => ("Gemini".into(), vec!["gemini".into()]),
+        PaneRole::Codex => ("Codex".into(), vec!["codex".into()]),
+        PaneRole::Browser => ("Browser".into(), Vec::new()),
+        PaneRole::Editor => ("Editor".into(), Vec::new()),
+        PaneRole::Resources => ("Resources".into(), Vec::new()),
+        PaneRole::Chrome => ("Chrome".into(), Vec::new()),
+        PaneRole::Custom(name) => (name.clone(), Vec::new()),
+    }
+}
+
+fn next_pane_id_from_used(used: &HashSet<String>) -> String {
     let mut idx = 1usize;
     loop {
         let candidate = format!("pane-{idx}");
-        if !used.contains(candidate.as_str()) {
+        if !used.contains(&candidate) {
             return candidate;
         }
         idx += 1;
     }
+}
+
+fn next_pane_id_from_workspaces(workspaces: &[Workspace], extra_panes: &[Pane]) -> String {
+    let used: HashSet<String> = workspaces
+        .iter()
+        .flat_map(|ws| ws.panes.iter().map(|p| p.id.clone()))
+        .chain(extra_panes.iter().map(|p| p.id.clone()))
+        .collect();
+    next_pane_id_from_used(&used)
 }

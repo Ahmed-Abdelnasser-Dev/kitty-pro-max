@@ -23,6 +23,57 @@ pub enum DaemonCommand {
     RefreshFolderSuggestions,
     /// Registers a persistent `os-window-dock` Kitty window id to exclude from **Workspace** **Panes**.
     RegisterChromeWindow { window_id: u64 },
+    /// Focuses the target **Pane** inside its **Workspace** via `KittyPort`.
+    FocusPane { pane_id: String },
+    /// Renames a **Workspace** (updating both its Kitty tab title and persisted state).
+    RenameWorkspace { workspace_id: String, name: String },
+    /// Updates a **Workspace**'s root folder path in persisted state.
+    ChangeWorkspaceFolder {
+        workspace_id: String,
+        root_dir: PathBuf,
+    },
+    /// Removes a **Workspace** (prompts via `ConfirmRequired` if active child processes exist unless `force` is true).
+    RemoveWorkspace { workspace_id: String, force: bool },
+    /// Spawns a new **Pane** with the given `role` in the target **Workspace**'s `root_dir`.
+    AddPane {
+        workspace_id: String,
+        role: PaneRole,
+    },
+    /// Renames a **Pane** (updating both its Kitty window title and persisted state).
+    RenamePane {
+        workspace_id: String,
+        pane_id: String,
+        title: String,
+    },
+    /// Moves a **Pane** into the primary ("main") slot of its **Workspace** layout.
+    SwapMainPane {
+        workspace_id: String,
+        pane_id: String,
+    },
+    /// Toggles `stack` magnification on the **Workspace** containing the target **Pane**.
+    ToggleMagnifyPane {
+        workspace_id: String,
+        pane_id: String,
+    },
+    /// Closes a **Pane** (prompts via `ConfirmRequired` if an active child process exists unless `force` is true).
+    ClosePane {
+        workspace_id: String,
+        pane_id: String,
+        force: bool,
+    },
+}
+
+/// Target of a destructive action awaiting user confirmation.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ConfirmTarget {
+    Workspace {
+        workspace_id: String,
+    },
+    Pane {
+        workspace_id: String,
+        pane_id: String,
+    },
 }
 
 /// Messages sent from `kpm-daemon` to connected clients over the local Unix socket.
@@ -33,6 +84,11 @@ pub enum DaemonResponse {
     Snapshot(CockpitSnapshot),
     /// Command succeeded.
     Ok,
+    /// Destructive action blocked pending user confirmation because a child process is active.
+    ConfirmRequired {
+        target: ConfirmTarget,
+        reason: String,
+    },
     /// Command failed with a human-readable error message.
     Error { message: String },
 }

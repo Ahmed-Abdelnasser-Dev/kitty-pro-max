@@ -51,6 +51,11 @@ fn restore_terminal() {
 
 /// Connects to `kpm-daemon` over `socket_path` and runs the interactive vertical **Workspace** rail.
 pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
+    run_rail_with_theme(socket_path, Theme::from_env()).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the rail with an explicit `Theme`.
+pub async fn run_rail_with_theme(socket_path: &Path, theme: Theme) -> anyhow::Result<()> {
     let stream = connect_with_retry(socket_path, Duration::from_secs(5)).await?;
     let (read_half, mut write_half) = stream.into_split();
     write_command(&mut write_half, &DaemonCommand::Subscribe).await?;
@@ -84,7 +89,7 @@ pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
     let _guard = TerminalGuard::acquire()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
-    let mut app = RailApp::new(Theme::from_env());
+    let mut app = RailApp::new(theme);
 
     loop {
         terminal.draw(|frame| app.render(frame, frame.area()))?;

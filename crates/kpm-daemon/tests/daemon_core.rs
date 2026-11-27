@@ -2,8 +2,8 @@ use std::fs;
 use std::path::PathBuf;
 
 use kpm_core::{
-    CockpitSnapshot, DaemonCommand, DaemonResponse, DockEdge, DockSize, FakeKittyPort, KittyPort,
-    LaunchDockRequest, LayoutPreset, Pane, PaneRole, Workspace,
+    CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, DockEdge, DockSize,
+    FakeKittyPort, KittyPort, LaunchDockRequest, LayoutPreset, Pane, PaneRole, Workspace,
 };
 use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
 use kpm_daemon::persistence::WorkspaceConfigStore;
@@ -210,4 +210,267 @@ fn switches_and_creates_workspaces_with_basename_default_and_persists() {
     assert_eq!(persisted.active_workspace_id.as_deref(), Some(first_id.as_str()));
     assert_eq!(persisted.workspaces[1].id, second_id);
     assert_eq!(persisted.workspaces[1].name, "Fake MC Studio");
+}
+
+#[test]
+fn manages_panes_focus_add_rename_folder_swap_main_and_magnify_with_persistence() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let alpha_dir = temp.path().join("alpha");
+    let new_alpha_dir = temp.path().join("alpha-v2");
+    fs::create_dir_all(&alpha_dir).expect("create alpha");
+    fs::create_dir_all(&new_alpha_dir).expect("create alpha-v2");
+
+    let fake_kitty = FakeKittyPort::with_initial_workspace("alpha", &alpha_dir);
+    let mut engine = DaemonEngine::bootstrap(
+        fake_kitty,
+        DaemonConfig {
+            workspaces_config_path: config_path.clone(),
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(alpha_dir.clone()),
+            chrome_window_ids: vec![],
+        },
+    )
+    .expect("bootstrap daemon");
+
+    let snap0 = engine.snapshot();
+    let ws_id = snap0.workspaces[0].id.clone();
+    let shell_pane_id = snap0.workspaces[0].panes[0].id.clone();
+
+    // Add Claude, Gemini, Codex, and another Shell pane in workspace root_dir.
+    for role in [
+        PaneRole::Claude,
+        PaneRole::Gemini,
+        PaneRole::Codex,
+        PaneRole::Shell,
+    ] {
+        let out = engine.handle_command(DaemonCommand::AddPane {
+            workspace_id: ws_id.clone(),
+            role,
+        });
+        assert_eq!(out.response, DaemonResponse::Ok);
+        assert!(out.mutated);
+    }
+
+    let snap1 = engine.snapshot();
+    assert_eq!(snap1.workspaces[0].panes.len(), 5);
+    let claude_pane = &snap1.workspaces[0].panes[1];
+    assert_eq!(claude_pane.role, PaneRole::Claude);
+    assert_eq!(claude_pane.title, "Claude");
+    assert_eq!(claude_pane.cwd.as_deref(), Some(alpha_dir.as_path()));
+    let claude_pane_id = claude_pane.id.clone();
+    let claude_win_id = claude_pane.kitty_window_id.expect("claude kitty window id");
+
+    // Verify Kitty received launch_pane in workspace root_dir with role command.
+    let ls1 = engine.kitty().ls().expect("ls");
+    let kitty_claude = ls1[0].workspaces[0]
+        .panes
+        .iter()
+        .find(|p| p.id == claude_win_id)
+        .expect("kitty claude pane");
+    assert_eq!(kitty_claude.cmdline, vec!["claude"]);
+    assert_eq!(kitty_claude.cwd.as_deref(), Some(alpha_dir.as_path()));
+
+    // Focus back to the original Shell pane.
+    let out = engine.handle_command(DaemonCommand::FocusPane {
+        pane_id: shell_pane_id.clone(),
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    let snap2 = engine.snapshot();
+    assert!(snap2.workspaces[0].panes[0].is_focused);
+    assert!(!snap2.workspaces[0].panes[1].is_focused);
+
+    // Rename workspace and change workspace folder.
+    let out = engine.handle_command(DaemonCommand::RenameWorkspace {
+        workspace_id: ws_id.clone(),
+        name: "core-api".into(),
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    let out = engine.handle_command(DaemonCommand::ChangeWorkspaceFolder {
+        workspace_id: ws_id.clone(),
+        root_dir: PathBuf::from("~/alpha-v2"),
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+
+    // Rename the Claude pane and verify sync_from_kitty preserves title + role.
+    let out = engine.handle_command(DaemonCommand::RenamePane {
+        workspace_id: ws_id.clone(),
+        pane_id: claude_pane_id.clone(),
+        title: "Claude Architect".into(),
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+
+    // Swap Claude pane to main slot (index 0).
+    let out = engine.handle_command(DaemonCommand::SwapMainPane {
+        workspace_id: ws_id.clone(),
+        pane_id: claude_pane_id.clone(),
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+
+    let snap3 = engine.snapshot();
+    assert_eq!(snap3.workspaces[0].name, "core-api");
+    assert_eq!(snap3.workspaces[0].root_dir, new_alpha_dir);
+    assert_eq!(snap3.workspaces[0].panes[0].id, claude_pane_id);
+    assert_eq!(snap3.workspaces[0].panes[0].title, "Claude Architect");
+    assert_eq!(snap3.workspaces[0].panes[0].role, PaneRole::Claude);
+    assert_eq!(snap3.workspaces[0].layout, LayoutPreset::Split70_30);
+
+    // Magnify -> LayoutPreset::Focus, then toggle again -> restores Split70_30.
+    let out = engine.handle_command(DaemonCommand::ToggleMagnifyPane {
+        workspace_id: ws_id.clone(),
+        pane_id: claude_pane_id.clone(),
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert_eq!(engine.snapshot().workspaces[0].layout, LayoutPreset::Focus);
+
+    let out = engine.handle_command(DaemonCommand::ToggleMagnifyPane {
+        workspace_id: ws_id,
+        pane_id: claude_pane_id,
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert_eq!(
+        engine.snapshot().workspaces[0].layout,
+        LayoutPreset::Split70_30
+    );
+
+    // Persistence round-trip preserves renamed workspace, folder, roles, and renamed pane title.
+    let persisted = WorkspaceConfigStore::new(&config_path)
+        .load()
+        .expect("reload workspaces.toml");
+    assert_eq!(persisted.workspaces[0].name, "core-api");
+    assert_eq!(persisted.workspaces[0].root_dir, new_alpha_dir);
+    assert_eq!(persisted.workspaces[0].layout, LayoutPreset::Split70_30);
+    assert_eq!(persisted.workspaces[0].panes[0].title, "Claude Architect");
+    assert_eq!(persisted.workspaces[0].panes[0].role, PaneRole::Claude);
+}
+
+#[test]
+fn close_pane_and_remove_workspace_require_confirmation_only_for_active_child_processes() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let alpha_dir = temp.path().join("alpha");
+    let beta_dir = temp.path().join("beta");
+    fs::create_dir_all(&alpha_dir).expect("create alpha");
+    fs::create_dir_all(&beta_dir).expect("create beta");
+
+    let fake_kitty = FakeKittyPort::with_initial_workspace("alpha", &alpha_dir);
+    let mut engine = DaemonEngine::bootstrap(
+        fake_kitty,
+        DaemonConfig {
+            workspaces_config_path: config_path.clone(),
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(alpha_dir),
+            chrome_window_ids: vec![],
+        },
+    )
+    .expect("bootstrap daemon");
+
+    // Add a second pane to alpha (idle) and create a second workspace beta.
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::AddPane {
+                workspace_id: "ws-1".into(),
+                role: PaneRole::Shell,
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::CreateWorkspace {
+                root_dir: beta_dir,
+                name: Some("beta".into()),
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+
+    let snap = engine.snapshot();
+    let ws1_pane2 = &snap.workspaces[0].panes[1];
+    let ws1_pane2_id = ws1_pane2.id.clone();
+    let ws1_pane2_wid = ws1_pane2.kitty_window_id.expect("wid");
+
+    // Start a child process directly in Kitty *after* the last snapshot (daemon must double-check `ls`).
+    engine
+        .kitty()
+        .set_pane_active_child(ws1_pane2_wid, Some(vec!["cargo".into(), "test".into()]))
+        .expect("mark active child");
+
+    // 1. Closing active pane with force=false returns ConfirmRequired and leaves pane open.
+    let close_blocked = engine.handle_command(DaemonCommand::ClosePane {
+        workspace_id: "ws-1".into(),
+        pane_id: ws1_pane2_id.clone(),
+        force: false,
+    });
+    assert!(!close_blocked.mutated);
+    assert_eq!(
+        close_blocked.response,
+        DaemonResponse::ConfirmRequired {
+            target: ConfirmTarget::Pane {
+                workspace_id: "ws-1".into(),
+                pane_id: ws1_pane2_id.clone(),
+            },
+            reason: "Pane 'Shell' has an active running process".into(),
+        }
+    );
+    assert_eq!(engine.snapshot().workspaces[0].panes.len(), 2);
+
+    // 2. Removing workspace with an active child pane and force=false returns ConfirmRequired.
+    let remove_blocked = engine.handle_command(DaemonCommand::RemoveWorkspace {
+        workspace_id: "ws-1".into(),
+        force: false,
+    });
+    assert!(!remove_blocked.mutated);
+    assert_eq!(
+        remove_blocked.response,
+        DaemonResponse::ConfirmRequired {
+            target: ConfirmTarget::Workspace {
+                workspace_id: "ws-1".into(),
+            },
+            reason: "Workspace 'alpha' has active running processes".into(),
+        }
+    );
+    assert_eq!(engine.snapshot().workspaces.len(), 2);
+
+    // 3. Closing active pane with force=true closes it immediately.
+    let close_forced = engine.handle_command(DaemonCommand::ClosePane {
+        workspace_id: "ws-1".into(),
+        pane_id: ws1_pane2_id,
+        force: true,
+    });
+    assert!(close_forced.mutated);
+    assert_eq!(close_forced.response, DaemonResponse::Ok);
+    assert_eq!(engine.snapshot().workspaces[0].panes.len(), 1);
+
+    // 4. Now ws-1 has only idle pane-1; removing ws-1 with force=false succeeds immediately.
+    let remove_idle = engine.handle_command(DaemonCommand::RemoveWorkspace {
+        workspace_id: "ws-1".into(),
+        force: false,
+    });
+    assert!(remove_idle.mutated);
+    assert_eq!(remove_idle.response, DaemonResponse::Ok);
+
+    let final_snap = engine.snapshot();
+    assert_eq!(final_snap.workspaces.len(), 1);
+    assert_eq!(final_snap.workspaces[0].name, "beta");
+    assert_eq!(final_snap.active_workspace_id.as_deref(), Some("ws-2"));
+
+    // 5. Idle pane in beta closes immediately with force=false and clears kitty_tab_id while keeping workspace entry.
+    let beta_pane_id = final_snap.workspaces[0].panes[0].id.clone();
+    let close_idle = engine.handle_command(DaemonCommand::ClosePane {
+        workspace_id: "ws-2".into(),
+        pane_id: beta_pane_id,
+        force: false,
+    });
+    assert!(close_idle.mutated);
+    assert_eq!(close_idle.response, DaemonResponse::Ok);
+    assert!(engine.snapshot().workspaces[0].panes.is_empty());
+
+    let persisted = WorkspaceConfigStore::new(&config_path)
+        .load()
+        .expect("reload workspaces.toml");
+    assert_eq!(persisted.workspaces.len(), 1);
+    assert_eq!(persisted.workspaces[0].name, "beta");
 }
