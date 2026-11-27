@@ -6,6 +6,7 @@
 
 # Scratch / local state
 .scratch/
+.superpowers/
 *.log
 
 # Python / Node / Rust
