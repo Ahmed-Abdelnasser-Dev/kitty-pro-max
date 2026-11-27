@@ -19,6 +19,7 @@ use crate::dock::{DockAction, DockApp};
 use crate::rail::{RailAction, RailApp};
 use crate::resources::{ResourcesAction, ResourcesApp};
 use crate::theme::Theme;
+use crate::topbar::{TopbarAction, TopbarApp};
 
 struct TerminalGuard;
 
@@ -129,6 +130,24 @@ impl PaneApp for ResourcesApp {
     }
 }
 
+impl PaneApp for TopbarApp {
+    fn apply_response(&mut self, resp: DaemonResponse) {
+        self.apply_response(resp);
+    }
+
+    fn handle_event(&mut self, ev: Event) -> PaneLoopAction {
+        match self.handle_event(ev) {
+            TopbarAction::None => PaneLoopAction::None,
+            TopbarAction::SendCommand(cmd) => PaneLoopAction::SendCommand(cmd),
+            TopbarAction::Quit => PaneLoopAction::Quit,
+        }
+    }
+
+    fn render(&mut self, frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect) {
+        self.render(frame, area);
+    }
+}
+
 /// Connects to `kpm-daemon` over `socket_path` and runs the interactive vertical **Workspace** rail.
 pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
     run_rail_with_theme(socket_path, Theme::from_env()).await
@@ -137,6 +156,16 @@ pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
 /// Connects to `kpm-daemon` over `socket_path` and runs the rail with an explicit `Theme`.
 pub async fn run_rail_with_theme(socket_path: &Path, theme: Theme) -> anyhow::Result<()> {
     run_pane(socket_path, RailApp::new(theme)).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the Top Quick-Action Strip.
+pub async fn run_topbar(socket_path: &Path) -> anyhow::Result<()> {
+    run_topbar_with_theme(socket_path, Theme::from_env()).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the Top Quick-Action Strip with an explicit `Theme`.
+pub async fn run_topbar_with_theme(socket_path: &Path, theme: Theme) -> anyhow::Result<()> {
+    run_pane(socket_path, TopbarApp::new(theme)).await
 }
 
 /// Connects to `kpm-daemon` over `socket_path` and runs the single-line Bottom Telemetry Dock.

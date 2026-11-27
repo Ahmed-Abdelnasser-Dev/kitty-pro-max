@@ -5,7 +5,7 @@ use kpm_core::{
     CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, DockEdge, DockSize,
     FakeKittyPort, KittyPort, LaunchDockRequest, LayoutPreset, Pane, PaneRole, Workspace,
 };
-use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
+use kpm_daemon::daemon::{DaemonConfig, DaemonEngine, startup_dock_requests};
 use kpm_daemon::persistence::WorkspaceConfigStore;
 use tempfile::TempDir;
 
@@ -555,4 +555,275 @@ fn toggle_resources_pane_opens_focuses_and_closes_resources_pane_in_active_works
     let closed_snap = engine.snapshot();
     assert_eq!(closed_snap.workspaces[0].panes.len(), 1);
     assert_eq!(closed_snap.workspaces[0].panes[0].id, shell_id);
+}
+
+#[test]
+fn quick_action_focuses_existing_ai_pane_or_spawns_new_when_forced_or_shell() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let project_dir = temp.path().join("studio");
+    fs::create_dir_all(&project_dir).expect("create studio");
+
+    let fake_kitty = FakeKittyPort::with_initial_workspace("studio", &project_dir);
+    let mut engine = DaemonEngine::bootstrap(
+        fake_kitty,
+        DaemonConfig {
+            workspaces_config_path: config_path.clone(),
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(project_dir.clone()),
+            chrome_window_ids: vec![],
+        },
+    )
+    .expect("bootstrap daemon");
+
+    let initial_snap = engine.snapshot();
+    let shell_pane_id = initial_snap.workspaces[0].panes[0].id.clone();
+
+    // 1. QuickAction(Claude, force_new=false) spawns a Claude pane when none exists in active workspace.
+    let out = engine.handle_command(DaemonCommand::QuickAction {
+        role: PaneRole::Claude,
+        force_new: false,
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert!(out.mutated);
+
+    let snap1 = engine.snapshot();
+    assert_eq!(snap1.workspaces[0].panes.len(), 2);
+    let claude1 = &snap1.workspaces[0].panes[1];
+    assert_eq!(claude1.role, PaneRole::Claude);
+    assert_eq!(claude1.cwd.as_deref(), Some(project_dir.as_path()));
+    assert!(claude1.is_focused);
+    let claude1_id = claude1.id.clone();
+
+    // Focus back to Shell so Claude is no longer focused.
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::FocusPane {
+                pane_id: shell_pane_id,
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    assert!(engine.snapshot().workspaces[0].panes[0].is_focused);
+
+    // 2. QuickAction(Claude, force_new=false) focuses the existing Claude pane without spawning a duplicate.
+    let out = engine.handle_command(DaemonCommand::QuickAction {
+        role: PaneRole::Claude,
+        force_new: false,
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert!(out.mutated);
+
+    let snap2 = engine.snapshot();
+    assert_eq!(snap2.workspaces[0].panes.len(), 2);
+    assert_eq!(snap2.workspaces[0].panes[1].id, claude1_id);
+    assert!(snap2.workspaces[0].panes[1].is_focused);
+
+    // 3. QuickAction(Claude, force_new=true) spawns an extra Claude pane in root_dir.
+    let out = engine.handle_command(DaemonCommand::QuickAction {
+        role: PaneRole::Claude,
+        force_new: true,
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert!(out.mutated);
+
+    let snap3 = engine.snapshot();
+    assert_eq!(snap3.workspaces[0].panes.len(), 3);
+    assert_eq!(snap3.workspaces[0].panes[2].role, PaneRole::Claude);
+    assert_eq!(
+        snap3.workspaces[0].panes[2].cwd.as_deref(),
+        Some(project_dir.as_path())
+    );
+    assert!(snap3.workspaces[0].panes[2].is_focused);
+
+    // 4. Gemini & Codex follow the same focus-vs-spawn rule.
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::QuickAction {
+                role: PaneRole::Gemini,
+                force_new: false,
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::QuickAction {
+                role: PaneRole::Codex,
+                force_new: false,
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    assert_eq!(engine.snapshot().workspaces[0].panes.len(), 5);
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::QuickAction {
+                role: PaneRole::Gemini,
+                force_new: false,
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    assert_eq!(engine.snapshot().workspaces[0].panes.len(), 5);
+    assert!(engine.snapshot().workspaces[0].panes[3].is_focused);
+
+    // 5. Shell always spawns a new shell pane even when force_new=false.
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::QuickAction {
+                role: PaneRole::Shell,
+                force_new: false,
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    let snap_final = engine.snapshot();
+    assert_eq!(snap_final.workspaces[0].panes.len(), 6);
+    assert_eq!(snap_final.workspaces[0].panes[5].role, PaneRole::Shell);
+    assert!(snap_final.workspaces[0].panes[5].is_focused);
+}
+
+#[test]
+fn set_layout_preset_applies_kitty_layout_and_bias_and_persists_preset() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let project_dir = temp.path().join("app");
+    fs::create_dir_all(&project_dir).expect("create app");
+
+    let fake_kitty = FakeKittyPort::with_initial_workspace("app", &project_dir);
+    let mut engine = DaemonEngine::bootstrap(
+        fake_kitty,
+        DaemonConfig {
+            workspaces_config_path: config_path.clone(),
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(project_dir),
+            chrome_window_ids: vec![],
+        },
+    )
+    .expect("bootstrap daemon");
+
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::AddPane {
+                workspace_id: "ws-1".into(),
+                role: PaneRole::Claude,
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    let main_wid = engine.snapshot().workspaces[0].panes[0]
+        .kitty_window_id
+        .expect("main pane window id");
+
+    // 1. Switch to 50/50 split preset.
+    let out = engine.handle_command(DaemonCommand::SetLayoutPreset {
+        workspace_id: "ws-1".into(),
+        preset: LayoutPreset::Split50_50,
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert!(out.mutated);
+    assert_eq!(
+        engine.snapshot().workspaces[0].layout,
+        LayoutPreset::Split50_50
+    );
+    assert_eq!(engine.kitty().split_bias_for(main_wid), Some(50));
+    assert_eq!(
+        engine.kitty().ls().expect("ls")[0].workspaces[0].layout,
+        "splits"
+    );
+
+    // 2. Switch to Focus (stack) preset.
+    let out = engine.handle_command(DaemonCommand::SetLayoutPreset {
+        workspace_id: "ws-1".into(),
+        preset: LayoutPreset::Focus,
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert_eq!(engine.snapshot().workspaces[0].layout, LayoutPreset::Focus);
+    assert_eq!(
+        engine.kitty().ls().expect("ls")[0].workspaces[0].layout,
+        "stack"
+    );
+
+    // 3. Switch back to 70/30 split preset and verify persistence.
+    let out = engine.handle_command(DaemonCommand::SetLayoutPreset {
+        workspace_id: "ws-1".into(),
+        preset: LayoutPreset::Split70_30,
+    });
+    assert_eq!(out.response, DaemonResponse::Ok);
+    assert_eq!(
+        engine.snapshot().workspaces[0].layout,
+        LayoutPreset::Split70_30
+    );
+    assert_eq!(engine.kitty().split_bias_for(main_wid), Some(70));
+    assert_eq!(
+        engine.kitty().ls().expect("ls")[0].workspaces[0].layout,
+        "splits"
+    );
+
+    let persisted = WorkspaceConfigStore::new(&config_path)
+        .load()
+        .expect("reload workspaces.toml");
+    assert_eq!(persisted.workspaces[0].layout, LayoutPreset::Split70_30);
+}
+
+#[test]
+fn startup_dock_requests_include_rail_topbar_and_bottom_dock() {
+    let ui_bin = PathBuf::from("/usr/local/bin/kpm-ui");
+    let socket = PathBuf::from("/tmp/kpm-daemon.sock");
+    let requests = startup_dock_requests(&ui_bin, &socket, 28);
+
+    assert_eq!(requests.len(), 3);
+    assert_eq!(
+        requests,
+        vec![
+            LaunchDockRequest {
+                edge: DockEdge::Left,
+                size: DockSize::Cells(28),
+                skip_focus: true,
+                title: Some("rail".into()),
+                cwd: None,
+                command: vec![
+                    "/usr/local/bin/kpm-ui".into(),
+                    "--role".into(),
+                    "rail".into(),
+                    "--socket".into(),
+                    "/tmp/kpm-daemon.sock".into(),
+                ],
+                env: vec![],
+            },
+            LaunchDockRequest {
+                edge: DockEdge::Top,
+                size: DockSize::Cells(1),
+                skip_focus: true,
+                title: Some("topbar".into()),
+                cwd: None,
+                command: vec![
+                    "/usr/local/bin/kpm-ui".into(),
+                    "--role".into(),
+                    "topbar".into(),
+                    "--socket".into(),
+                    "/tmp/kpm-daemon.sock".into(),
+                ],
+                env: vec![],
+            },
+            LaunchDockRequest {
+                edge: DockEdge::Bottom,
+                size: DockSize::Cells(1),
+                skip_focus: true,
+                title: Some("dock".into()),
+                cwd: None,
+                command: vec![
+                    "/usr/local/bin/kpm-ui".into(),
+                    "--role".into(),
+                    "dock".into(),
+                    "--socket".into(),
+                    "/tmp/kpm-daemon.sock".into(),
+                ],
+                env: vec![],
+            },
+        ]
+    );
 }
