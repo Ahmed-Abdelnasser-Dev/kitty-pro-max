@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::domain::{LayoutPreset, PaneRole};
+use crate::telemetry::TelemetrySnapshot;
 
 /// Commands sent from `kpm-ui` (or launcher/CLI) to `kpm-daemon` over the local Unix socket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,8 +78,9 @@ pub enum ConfirmTarget {
 }
 
 /// Messages sent from `kpm-daemon` to connected clients over the local Unix socket.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 pub enum DaemonResponse {
     /// Authoritative **Cockpit** state snapshot.
     Snapshot(CockpitSnapshot),
@@ -94,12 +96,14 @@ pub enum DaemonResponse {
 }
 
 /// Full **Cockpit** state snapshot broadcast to `kpm-ui` panes.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct CockpitSnapshot {
     pub revision: u64,
     pub active_workspace_id: Option<String>,
     pub workspaces: Vec<WorkspaceState>,
     pub folder_suggestions: Vec<FolderSuggestion>,
+    #[serde(default)]
+    pub telemetry: Option<TelemetrySnapshot>,
 }
 
 /// Authoritative **Workspace** state inside a `CockpitSnapshot`.

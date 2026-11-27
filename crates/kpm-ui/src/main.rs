@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use kpm_ui::client::run_rail_with_theme;
+use kpm_ui::client::{run_dock, run_rail_with_theme};
 use kpm_ui::theme::Theme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum UiRole {
     Rail,
+    Dock,
 }
 
 #[derive(Debug, Parser)]
@@ -34,5 +35,6 @@ async fn main() -> anyhow::Result<()> {
     }
     match cli.role {
         UiRole::Rail => run_rail_with_theme(&cli.socket, theme).await,
+        UiRole::Dock => run_dock(&cli.socket).await,
     }
 }

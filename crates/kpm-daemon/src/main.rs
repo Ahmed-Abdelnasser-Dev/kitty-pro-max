@@ -1,8 +1,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use clap::Parser;
 use kpm_core::{DockEdge, DockSize, KittyCliPort, LaunchDockRequest, SystemProcessRunner};
+use kpm_daemon::adapters::LinuxHostAdapters;
 use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
 use kpm_daemon::folders::default_seed_roots;
 use kpm_daemon::persistence::default_workspaces_config_path;
@@ -46,6 +48,10 @@ struct Cli {
     /// Width (in terminal cells) of the left Workspace Rail dock.
     #[arg(long, default_value_t = 26)]
     rail_width: u16,
+
+    /// Host and container telemetry polling interval in milliseconds.
+    #[arg(long, default_value_t = 2000)]
+    telemetry_interval_ms: u64,
 }
 
 #[tokio::main]
@@ -70,6 +76,8 @@ async fn main() -> anyhow::Result<()> {
 
     let kitty = KittyCliPort::with_runner(&cli.kitty_socket, cli.kitty_bin, SystemProcessRunner);
     let mut engine = DaemonEngine::bootstrap(kitty, config)?;
+    let adapters = Arc::new(LinuxHostAdapters::new());
+    engine.poll_telemetry(adapters.as_ref());
 
     if let Some(ui_bin) = cli.ui_bin {
         engine.launch_dock(&LaunchDockRequest {
@@ -87,9 +95,27 @@ async fn main() -> anyhow::Result<()> {
             ],
             env: vec![],
         })?;
+
+        engine.launch_dock(&LaunchDockRequest {
+            edge: DockEdge::Bottom,
+            size: DockSize::Cells(1),
+            skip_focus: true,
+            title: Some("dock".into()),
+            cwd: None,
+            command: vec![
+                ui_bin.display().to_string(),
+                "--role".into(),
+                "dock".into(),
+                "--socket".into(),
+                cli.socket.display().to_string(),
+            ],
+            env: vec![],
+        })?;
     }
 
-    let server = DaemonServer::bind(&cli.socket, Arc::new(Mutex::new(engine)))?;
+    let interval = Duration::from_millis(cli.telemetry_interval_ms.max(100));
+    let server = DaemonServer::bind(&cli.socket, Arc::new(Mutex::new(engine)))?
+        .with_telemetry(adapters, interval);
 
     tokio::select! {
         res = server.serve() => res?,

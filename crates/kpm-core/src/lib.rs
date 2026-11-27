@@ -1,9 +1,12 @@
+pub mod adapters;
 pub mod domain;
 pub mod fake_kitty;
 pub mod ipc;
 pub mod kitty_cli;
 pub mod kitty_port;
+pub mod telemetry;
 
+pub use adapters::{CompositeHostAdapters, ContainerProvider, FakeHostAdapters, HostAdapters, TelemetryProvider};
 pub use domain::{
     CockpitOsWindow, DockEdge, DockSize, ForegroundProcess, KittyError, LaunchDockRequest,
     LaunchPaneRequest, LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot,
@@ -16,3 +19,7 @@ pub use ipc::{
 };
 pub use kitty_cli::{CommandOutput, KittyCliPort, ProcessRunner, SystemProcessRunner};
 pub use kitty_port::KittyPort;
+pub use telemetry::{
+    ContainerSummary, DockerTelemetry, GpuTelemetry, HostMetrics, ProcessMetrics,
+    TelemetrySnapshot,
+};

@@ -95,6 +95,7 @@ fn ipc_commands_and_snapshot_round_trip_as_ndjson() {
             path: PathBuf::from("/home/user/Projects/Fake MC Studio"),
             source_root: "Projects".into(),
         }],
+        telemetry: None,
     };
 
     let responses = vec![

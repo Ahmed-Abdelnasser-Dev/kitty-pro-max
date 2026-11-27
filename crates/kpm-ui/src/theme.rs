@@ -219,18 +219,36 @@ impl Theme {
         }
     }
 
-    #[must_use]
-    pub fn warning_style(self) -> Style {
+    fn semantic_style(self, fg: Color, color_mod: Modifier, mono_mod: Modifier) -> Style {
         if self.use_color {
             Style::default()
                 .bg(Color::Reset)
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD)
+                .fg(fg)
+                .add_modifier(color_mod)
         } else {
             Style::default()
                 .bg(Color::Reset)
                 .fg(Color::Reset)
-                .add_modifier(Modifier::BOLD)
+                .add_modifier(mono_mod)
         }
+    }
+
+    #[must_use]
+    pub fn warning_style(self) -> Style {
+        self.semantic_style(Color::Yellow, Modifier::BOLD, Modifier::BOLD)
+    }
+
+    #[must_use]
+    pub fn critical_style(self) -> Style {
+        self.semantic_style(
+            Color::Red,
+            Modifier::BOLD,
+            Modifier::BOLD | Modifier::REVERSED,
+        )
+    }
+
+    #[must_use]
+    pub fn ok_accent_style(self) -> Style {
+        self.semantic_style(Color::Green, Modifier::BOLD, Modifier::BOLD)
     }
 }

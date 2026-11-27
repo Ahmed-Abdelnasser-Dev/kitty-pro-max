@@ -4,9 +4,9 @@ use std::path::PathBuf;
 use anyhow::Context;
 use kpm_core::{
     CockpitOsWindow, CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse,
-    FolderSuggestion, KittyError, KittyPort, LaunchDockRequest, LaunchPaneRequest,
+    FolderSuggestion, HostAdapters, KittyError, KittyPort, LaunchDockRequest, LaunchPaneRequest,
     LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot, PaneState, SplitLocation,
-    Workspace, WorkspaceSnapshot, WorkspaceState,
+    TelemetrySnapshot, Workspace, WorkspaceSnapshot, WorkspaceState,
 };
 
 use crate::folders::{
@@ -38,7 +38,7 @@ impl Default for DaemonConfig {
 }
 
 /// Result of executing one `DaemonCommand` on `DaemonEngine`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct CommandOutcome {
     pub response: DaemonResponse,
     pub mutated: bool,
@@ -56,6 +56,7 @@ pub struct DaemonEngine<K: KittyPort> {
     chrome_window_ids: HashSet<u64>,
     live_pane_snapshots: HashMap<u64, PaneSnapshot>,
     live_stack_workspaces: HashSet<String>,
+    latest_telemetry: Option<TelemetrySnapshot>,
     revision: u64,
 }
 
@@ -77,6 +78,7 @@ impl<K: KittyPort> DaemonEngine<K> {
             chrome_window_ids,
             live_pane_snapshots: HashMap::new(),
             live_stack_workspaces: HashSet::new(),
+            latest_telemetry: None,
             revision: 1,
         };
 
@@ -115,6 +117,19 @@ impl<K: KittyPort> DaemonEngine<K> {
                 .retain(|p| p.kitty_window_id != Some(window_id));
         }
         self.revision += 1;
+    }
+
+    /// Stores an externally sampled `TelemetrySnapshot` and advances the snapshot revision.
+    pub fn set_telemetry(&mut self, telemetry: TelemetrySnapshot) {
+        self.latest_telemetry = Some(telemetry);
+        self.revision += 1;
+    }
+
+    /// Samples `adapters` once, stores the resulting `TelemetrySnapshot`, and returns it.
+    pub fn poll_telemetry(&mut self, adapters: &dyn HostAdapters) -> TelemetrySnapshot {
+        let telemetry = adapters.sample_telemetry();
+        self.set_telemetry(telemetry.clone());
+        telemetry
     }
 
     /// Builds an immutable `CockpitSnapshot` from current authoritative daemon state.
@@ -172,6 +187,7 @@ impl<K: KittyPort> DaemonEngine<K> {
             active_workspace_id: self.active_workspace_id.clone(),
             workspaces,
             folder_suggestions: self.folder_suggestions.clone(),
+            telemetry: self.latest_telemetry.clone(),
         }
     }
 
