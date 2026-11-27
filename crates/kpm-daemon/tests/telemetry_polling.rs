@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kpm_core::{
-    DaemonCommand, DaemonResponse, DockerTelemetry, FakeHostAdapters, FakeKittyPort, GpuTelemetry,
-    TelemetrySnapshot,
+    ContainerAction, ContainerSummary, DaemonCommand, DaemonResponse, DockerTelemetry,
+    FakeHostAdapters, FakeKittyPort, GpuTelemetry, TelemetrySnapshot,
 };
 use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
 use kpm_daemon::server::DaemonServer;
@@ -120,6 +120,144 @@ async fn daemon_polls_host_adapters_at_interval_and_broadcasts_telemetry_snapsho
     assert!(
         observed_updated,
         "subscriber did not receive broadcast with updated telemetry"
+    );
+
+    server_handle.abort();
+}
+
+#[tokio::test]
+async fn daemon_server_executes_container_start_stop_and_broadcasts_refreshed_telemetry() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let socket_path = temp.path().join("kpm-daemon.sock");
+    let proj_dir = temp.path().join("project");
+    std::fs::create_dir_all(&proj_dir).expect("mkdir proj");
+
+    let adapters = Arc::new(FakeHostAdapters::new(TelemetrySnapshot {
+        docker: DockerTelemetry::Running {
+            running_count: 1,
+            total_count: 2,
+            containers: vec![
+                ContainerSummary {
+                    id: "c1".into(),
+                    name: "wp_nginx".into(),
+                    image: "nginx:alpine".into(),
+                    state: "running".into(),
+                    status: "Up 2 hours".into(),
+                },
+                ContainerSummary {
+                    id: "c2".into(),
+                    name: "redis_cache".into(),
+                    image: "redis:7".into(),
+                    state: "exited".into(),
+                    status: "Exited (0) 3 days ago".into(),
+                },
+            ],
+        },
+        ..TelemetrySnapshot::default()
+    }));
+
+    let fake_kitty = FakeKittyPort::with_initial_workspace("project", &proj_dir);
+    let mut engine = DaemonEngine::bootstrap(
+        fake_kitty,
+        DaemonConfig {
+            workspaces_config_path: config_path,
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(proj_dir),
+            chrome_window_ids: vec![],
+        },
+    )
+    .expect("bootstrap daemon");
+    engine.poll_telemetry(adapters.as_ref());
+
+    let server = DaemonServer::bind(&socket_path, Arc::new(Mutex::new(engine)))
+        .expect("bind socket")
+        .with_telemetry(adapters.clone(), Duration::from_secs(60));
+    let server_handle = tokio::spawn(async move {
+        let _ = server.serve().await;
+    });
+
+    // Subscriber client.
+    let sub_stream = UnixStream::connect(&socket_path).await.expect("connect sub");
+    let (sr, mut sw) = sub_stream.into_split();
+    let mut sub_reader = BufReader::new(sr);
+    send_cmd(&mut sw, &DaemonCommand::Subscribe).await;
+    let _ = read_resp(&mut sub_reader).await;
+
+    // Command client.
+    let cmd_stream = UnixStream::connect(&socket_path).await.expect("connect cmd");
+    let (cr, mut cw) = cmd_stream.into_split();
+    let mut cmd_reader = BufReader::new(cr);
+
+    send_cmd(
+        &mut cw,
+        &DaemonCommand::StartContainer {
+            container: "redis_cache".into(),
+        },
+    )
+    .await;
+    assert_eq!(read_resp(&mut cmd_reader).await, DaemonResponse::Ok);
+
+    let after_start = match read_resp(&mut sub_reader).await {
+        DaemonResponse::Snapshot(snap) => snap,
+        other => panic!("expected broadcast snapshot after start, got {other:?}"),
+    };
+    match &after_start.telemetry.expect("telemetry").docker {
+        DockerTelemetry::Running {
+            running_count,
+            containers,
+            ..
+        } => {
+            assert_eq!(*running_count, 2);
+            assert_eq!(containers[1].state, "running");
+        }
+        DockerTelemetry::Off => panic!("expected Running"),
+    }
+
+    send_cmd(
+        &mut cw,
+        &DaemonCommand::StopContainer {
+            container: "wp_nginx".into(),
+        },
+    )
+    .await;
+    assert_eq!(read_resp(&mut cmd_reader).await, DaemonResponse::Ok);
+
+    let after_stop = match read_resp(&mut sub_reader).await {
+        DaemonResponse::Snapshot(snap) => snap,
+        other => panic!("expected broadcast snapshot after stop, got {other:?}"),
+    };
+    match &after_stop.telemetry.expect("telemetry").docker {
+        DockerTelemetry::Running {
+            running_count,
+            containers,
+            ..
+        } => {
+            assert_eq!(*running_count, 1);
+            assert_eq!(containers[0].state, "exited");
+        }
+        DockerTelemetry::Off => panic!("expected Running"),
+    }
+
+    send_cmd(
+        &mut cw,
+        &DaemonCommand::StartContainer {
+            container: "missing_box".into(),
+        },
+    )
+    .await;
+    assert!(matches!(
+        read_resp(&mut cmd_reader).await,
+        DaemonResponse::Error { .. }
+    ));
+
+    assert_eq!(
+        adapters.recorded_container_actions(),
+        vec![
+            (ContainerAction::Start, "redis_cache".to_string()),
+            (ContainerAction::Stop, "wp_nginx".to_string()),
+        ]
     );
 
     server_handle.abort();

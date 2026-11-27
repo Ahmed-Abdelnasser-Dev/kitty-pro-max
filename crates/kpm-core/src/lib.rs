@@ -6,7 +6,10 @@ pub mod kitty_cli;
 pub mod kitty_port;
 pub mod telemetry;
 
-pub use adapters::{CompositeHostAdapters, ContainerProvider, FakeHostAdapters, HostAdapters, TelemetryProvider};
+pub use adapters::{
+    AdapterError, CompositeHostAdapters, ContainerAction, ContainerProvider, FakeHostAdapters,
+    HostAdapters, TelemetryProvider,
+};
 pub use domain::{
     CockpitOsWindow, DockEdge, DockSize, ForegroundProcess, KittyError, LaunchDockRequest,
     LaunchPaneRequest, LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot,

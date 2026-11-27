@@ -60,6 +60,13 @@ fn ipc_commands_and_snapshot_round_trip_as_ndjson() {
             pane_id: "pane-2".into(),
             force: true,
         },
+        DaemonCommand::ToggleResourcesPane,
+        DaemonCommand::StartContainer {
+            container: "wp_nginx".into(),
+        },
+        DaemonCommand::StopContainer {
+            container: "e7d3769b7853".into(),
+        },
     ];
 
     for cmd in commands {

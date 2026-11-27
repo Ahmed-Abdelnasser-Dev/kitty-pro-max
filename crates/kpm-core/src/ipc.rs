@@ -62,6 +62,12 @@ pub enum DaemonCommand {
         pane_id: String,
         force: bool,
     },
+    /// Opens, focuses, or closes the live Resources detail **Pane** in the active **Workspace**.
+    ToggleResourcesPane,
+    /// Starts a stopped Docker container by id or name and refreshes telemetry.
+    StartContainer { container: String },
+    /// Stops a running Docker container by id or name and refreshes telemetry.
+    StopContainer { container: String },
 }
 
 /// Target of a destructive action awaiting user confirmation.

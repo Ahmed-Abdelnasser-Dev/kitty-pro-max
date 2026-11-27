@@ -76,6 +76,7 @@ async fn main() -> anyhow::Result<()> {
 
     let kitty = KittyCliPort::with_runner(&cli.kitty_socket, cli.kitty_bin, SystemProcessRunner);
     let mut engine = DaemonEngine::bootstrap(kitty, config)?;
+    engine.set_ui_launch(cli.ui_bin.clone(), Some(cli.socket.clone()));
     let adapters = Arc::new(LinuxHostAdapters::new());
     engine.poll_telemetry(adapters.as_ref());
 

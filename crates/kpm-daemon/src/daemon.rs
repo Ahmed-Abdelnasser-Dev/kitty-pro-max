@@ -57,6 +57,8 @@ pub struct DaemonEngine<K: KittyPort> {
     live_pane_snapshots: HashMap<u64, PaneSnapshot>,
     live_stack_workspaces: HashSet<String>,
     latest_telemetry: Option<TelemetrySnapshot>,
+    ui_bin: Option<PathBuf>,
+    daemon_socket: Option<PathBuf>,
     revision: u64,
 }
 
@@ -79,6 +81,8 @@ impl<K: KittyPort> DaemonEngine<K> {
             live_pane_snapshots: HashMap::new(),
             live_stack_workspaces: HashSet::new(),
             latest_telemetry: None,
+            ui_bin: None,
+            daemon_socket: None,
             revision: 1,
         };
 
@@ -96,6 +100,12 @@ impl<K: KittyPort> DaemonEngine<K> {
     #[must_use]
     pub fn kitty(&self) -> &K {
         &self.kitty
+    }
+
+    /// Configures the `kpm-ui` binary and daemon socket path used when launching UI panes (such as `Resources`).
+    pub fn set_ui_launch(&mut self, ui_bin: Option<PathBuf>, daemon_socket: Option<PathBuf>) {
+        self.ui_bin = ui_bin;
+        self.daemon_socket = daemon_socket;
     }
 
     /// Launches a persistent `os-window-dock` chrome **Pane** and tracks its window ID as chrome.
@@ -263,6 +273,15 @@ impl<K: KittyPort> DaemonEngine<K> {
                 pane_id,
                 force,
             } => outcome_or_confirm(self.close_pane(&workspace_id, &pane_id, force)),
+            DaemonCommand::ToggleResourcesPane => outcome_from_result(self.toggle_resources_pane()),
+            DaemonCommand::StartContainer { .. } | DaemonCommand::StopContainer { .. } => {
+                CommandOutcome {
+                    response: DaemonResponse::Error {
+                        message: "container actions require daemon host adapters".into(),
+                    },
+                    mutated: false,
+                }
+            }
         }
     }
 
@@ -595,9 +614,90 @@ impl<K: KittyPort> DaemonEngine<K> {
 
     fn add_pane(&mut self, workspace_id: &str, role: PaneRole) -> anyhow::Result<()> {
         let ws_idx = self.find_workspace_index(workspace_id)?;
-        let (title, command) = role_defaults(&role);
-        let cwd = self.workspaces[ws_idx].root_dir.clone();
+        let (title, command) = if role == PaneRole::Resources {
+            ("Resources".to_string(), self.resources_command())
+        } else {
+            role_defaults(&role)
+        };
         let bias = self.workspaces[ws_idx].layout.primary_bias_percent();
+        self.launch_pane_in_workspace(ws_idx, title, role, SplitLocation::VSplit, bias, command)
+    }
+
+    fn toggle_resources_pane(&mut self) -> anyhow::Result<()> {
+        self.sync_from_kitty()?;
+        let ws_idx = self.active_workspace_index()?;
+        let ws_id = self.workspaces[ws_idx].id.clone();
+
+        if let Some(existing) = self.workspaces[ws_idx]
+            .panes
+            .iter()
+            .find(|p| p.role == PaneRole::Resources)
+            .cloned()
+        {
+            if let Some(wid) = existing.kitty_window_id {
+                let is_focused = self
+                    .live_pane_snapshots
+                    .get(&wid)
+                    .is_some_and(|s| s.is_focused);
+                if is_focused {
+                    let _ = self.close_pane(&ws_id, &existing.id, true)?;
+                    return Ok(());
+                }
+                return self.focus_pane(&existing.id);
+            }
+            self.workspaces[ws_idx]
+                .panes
+                .retain(|p| p.id != existing.id);
+        }
+
+        let command = self.resources_command();
+        self.launch_pane_in_workspace(
+            ws_idx,
+            "Resources".into(),
+            PaneRole::Resources,
+            SplitLocation::HSplit,
+            Some(35),
+            command,
+        )
+    }
+
+    fn resources_command(&self) -> Vec<String> {
+        let ui_bin = self
+            .ui_bin
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| "kpm-ui".to_string());
+        let mut cmd = vec![ui_bin, "--role".into(), "resources".into()];
+        if let Some(sock) = &self.daemon_socket {
+            cmd.push("--socket".into());
+            cmd.push(sock.display().to_string());
+        }
+        cmd
+    }
+
+    fn active_workspace_index(&self) -> anyhow::Result<usize> {
+        if let Some(active_id) = &self.active_workspace_id
+            && let Some(idx) = self.workspaces.iter().position(|ws| &ws.id == active_id)
+        {
+            return Ok(idx);
+        }
+        if self.workspaces.is_empty() {
+            anyhow::bail!("no active workspace available");
+        }
+        Ok(0)
+    }
+
+    fn launch_pane_in_workspace(
+        &mut self,
+        ws_idx: usize,
+        title: String,
+        role: PaneRole,
+        location: SplitLocation,
+        bias_percent: Option<u8>,
+        command: Vec<String>,
+    ) -> anyhow::Result<()> {
+        let workspace_id = self.workspaces[ws_idx].id.clone();
+        let cwd = self.workspaces[ws_idx].root_dir.clone();
         let new_pane_id = self.next_pane_id();
 
         let launched_wid = match self.workspaces[ws_idx].kitty_tab_id {
@@ -606,8 +706,8 @@ impl<K: KittyPort> DaemonEngine<K> {
                     tab_id,
                     title: Some(title.clone()),
                     cwd: Some(cwd.clone()),
-                    location: SplitLocation::VSplit,
-                    bias_percent: bias,
+                    location,
+                    bias_percent,
                     command: command.clone(),
                     env: vec![],
                     keep_focus: false,
@@ -645,7 +745,7 @@ impl<K: KittyPort> DaemonEngine<K> {
             kitty_window_id: Some(wid),
             cwd: Some(cwd),
         });
-        self.active_workspace_id = Some(workspace_id.to_string());
+        self.active_workspace_id = Some(workspace_id);
         self.persist()?;
         self.sync_from_kitty()?;
         self.revision += 1;

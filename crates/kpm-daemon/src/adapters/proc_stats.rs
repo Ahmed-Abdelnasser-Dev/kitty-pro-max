@@ -1,11 +1,15 @@
+use std::collections::HashMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-use kpm_core::{HostMetrics, TelemetryProvider};
+use kpm_core::{HostMetrics, ProcessMetrics, TelemetryProvider};
 
 use crate::adapters::gpu::{GpuProbe, LinuxGpuProbe};
+
+const TOP_PROCESS_LIMIT: usize = 12;
+const PAGE_SIZE_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct CpuJiffies {
@@ -13,10 +17,20 @@ struct CpuJiffies {
     total: u64,
 }
 
+#[derive(Debug, Clone)]
+struct RawProcSample {
+    pid: u32,
+    name: String,
+    starttime: u64,
+    total_ticks: u64,
+    rss_bytes: u64,
+}
+
 #[derive(Debug, Default)]
 struct ProcPrevSample {
     cpu: Option<CpuJiffies>,
     net: Option<(u64, u64, Instant)>,
+    proc_ticks: HashMap<u32, (u64, u64)>,
 }
 
 /// Linux `/proc` + `GpuProbe` telemetry provider.
@@ -62,12 +76,19 @@ impl ProcTelemetryProvider {
             .and_then(parse_proc_meminfo)
             .unwrap_or((0, 0));
         let curr_net = net_text.as_deref().map(parse_proc_net_dev);
+        let raw_procs = read_proc_samples(&self.proc_root);
 
         let mut prev = self.prev.lock().expect("proc telemetry mutex");
 
-        let cpu_percent = match (prev.cpu, curr_cpu) {
-            (Some(old), Some(new)) => compute_cpu_percent(old, new),
-            _ => None,
+        let (cpu_percent, d_total_cpu) = match (prev.cpu, curr_cpu) {
+            (Some(old), Some(new)) => {
+                let d_total = new.total.saturating_sub(old.total);
+                (
+                    compute_cpu_percent(old, new),
+                    (d_total > 0).then_some(d_total),
+                )
+            }
+            _ => (None, None),
         };
         if let Some(new_cpu) = curr_cpu {
             prev.cpu = Some(new_cpu);
@@ -90,6 +111,8 @@ impl ProcTelemetryProvider {
             prev.net = Some((new_rx, new_tx, now));
         }
 
+        let top_processes = compute_top_processes(raw_procs, &mut prev.proc_ticks, d_total_cpu);
+
         drop(prev);
 
         let gpu = self.gpu_probe.probe_gpu();
@@ -101,7 +124,7 @@ impl ProcTelemetryProvider {
             gpu,
             net_rx_bytes_per_sec,
             net_tx_bytes_per_sec,
-            top_processes: Vec::new(),
+            top_processes,
         }
     }
 }
@@ -235,4 +258,119 @@ fn parse_proc_net_dev(contents: &str) -> (u64, u64) {
     }
 
     (total_rx, total_tx)
+}
+
+fn read_proc_samples(proc_root: &Path) -> Vec<RawProcSample> {
+    let Ok(entries) = fs::read_dir(proc_root) else {
+        return Vec::new();
+    };
+
+    let mut samples = Vec::new();
+    for entry in entries.flatten() {
+        let file_name = entry.file_name();
+        let Some(pid_str) = file_name.to_str() else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+
+        let proc_dir = entry.path();
+        let Ok(stat_text) = fs::read_to_string(proc_dir.join("stat")) else {
+            continue;
+        };
+        let Some((stat_comm, total_ticks, starttime, stat_rss_pages)) =
+            parse_pid_stat(&stat_text)
+        else {
+            continue;
+        };
+
+        let rss_pages = fs::read_to_string(proc_dir.join("statm"))
+            .ok()
+            .and_then(|s| parse_pid_statm_rss_pages(&s))
+            .unwrap_or(stat_rss_pages);
+
+        let name = fs::read_to_string(proc_dir.join("comm"))
+            .ok()
+            .map(|c| c.trim_end_matches(['\r', '\n']).to_string())
+            .filter(|c| !c.is_empty())
+            .unwrap_or(stat_comm);
+
+        samples.push(RawProcSample {
+            pid,
+            name,
+            starttime,
+            total_ticks,
+            rss_bytes: rss_pages.saturating_mul(PAGE_SIZE_BYTES),
+        });
+    }
+    samples
+}
+
+fn parse_pid_stat(contents: &str) -> Option<(String, u64, u64, u64)> {
+    // Field 2 `(comm)` can contain spaces and `)` so split on the first `(` and last `)`.
+    let open = contents.find('(')?;
+    let close = contents.rfind(')')?;
+    if close <= open {
+        return None;
+    }
+    let comm = contents[open + 1..close].to_string();
+    let tail = &contents[close + 1..];
+    let fields: Vec<&str> = tail.split_whitespace().collect();
+    if fields.len() < 22 {
+        return None;
+    }
+
+    let utime = fields[11].parse::<u64>().ok()?;
+    let stime = fields[12].parse::<u64>().ok()?;
+    let starttime = fields[19].parse::<u64>().ok()?;
+    let rss_pages = fields[21].parse::<u64>().ok().unwrap_or(0);
+    Some((comm, utime.saturating_add(stime), starttime, rss_pages))
+}
+
+fn parse_pid_statm_rss_pages(contents: &str) -> Option<u64> {
+    contents
+        .split_whitespace()
+        .nth(1)
+        .and_then(|v| v.parse::<u64>().ok())
+}
+
+fn compute_top_processes(
+    raw_procs: Vec<RawProcSample>,
+    prev_ticks: &mut HashMap<u32, (u64, u64)>,
+    d_total_cpu: Option<u64>,
+) -> Vec<ProcessMetrics> {
+    let mut next_ticks = HashMap::with_capacity(raw_procs.len());
+    let mut metrics = Vec::with_capacity(raw_procs.len());
+
+    for sample in raw_procs {
+        let cpu_percent = match (prev_ticks.get(&sample.pid), d_total_cpu) {
+            (Some(&(prev_start, prev_proc_ticks)), Some(d_total))
+                if prev_start == sample.starttime && d_total > 0 =>
+            {
+                let d_proc = sample.total_ticks.saturating_sub(prev_proc_ticks);
+                ((d_proc as f64 / d_total as f64) * 100.0).clamp(0.0, 100.0) as f32
+            }
+            _ => 0.0,
+        };
+
+        next_ticks.insert(sample.pid, (sample.starttime, sample.total_ticks));
+        metrics.push(ProcessMetrics {
+            pid: sample.pid,
+            name: sample.name,
+            cpu_percent,
+            rss_bytes: sample.rss_bytes,
+        });
+    }
+
+    *prev_ticks = next_ticks;
+
+    metrics.sort_by(|a, b| {
+        b.cpu_percent
+            .total_cmp(&a.cpu_percent)
+            .then_with(|| b.rss_bytes.cmp(&a.rss_bytes))
+            .then_with(|| a.pid.cmp(&b.pid))
+    });
+    metrics.truncate(TOP_PROCESS_LIMIT);
+    metrics
 }

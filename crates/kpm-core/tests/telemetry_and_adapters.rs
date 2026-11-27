@@ -1,6 +1,7 @@
 use kpm_core::{
-    CockpitSnapshot, ContainerSummary, DaemonResponse, DockerTelemetry, FakeHostAdapters,
-    GpuTelemetry, HostAdapters, ProcessMetrics, TelemetrySnapshot,
+    AdapterError, CockpitSnapshot, ContainerAction, ContainerSummary, DaemonResponse,
+    DockerTelemetry, FakeHostAdapters, GpuTelemetry, HostAdapters, ProcessMetrics,
+    TelemetrySnapshot,
 };
 
 #[test]
@@ -86,4 +87,72 @@ fn fake_host_adapters_returns_and_updates_telemetry_deterministically() {
     };
     fake.set_telemetry(updated.clone());
     assert_eq!(fake.sample_telemetry(), updated);
+}
+
+#[test]
+fn fake_host_adapters_starts_stops_and_records_container_actions() {
+    let off_fake = FakeHostAdapters::new(TelemetrySnapshot {
+        docker: DockerTelemetry::Off,
+        ..TelemetrySnapshot::default()
+    });
+    assert!(matches!(
+        off_fake.start_container("wp_nginx"),
+        Err(AdapterError::Unavailable(_))
+    ));
+
+    let fake = FakeHostAdapters::new(TelemetrySnapshot {
+        docker: DockerTelemetry::Running {
+            running_count: 1,
+            total_count: 2,
+            containers: vec![
+                ContainerSummary {
+                    id: "c1".into(),
+                    name: "wp_nginx".into(),
+                    image: "nginx:alpine".into(),
+                    state: "running".into(),
+                    status: "Up 2 hours".into(),
+                },
+                ContainerSummary {
+                    id: "c2".into(),
+                    name: "redis_cache".into(),
+                    image: "redis:7".into(),
+                    state: "exited".into(),
+                    status: "Exited (0) 3 days ago".into(),
+                },
+            ],
+        },
+        ..TelemetrySnapshot::default()
+    });
+
+    fake.start_container("redis_cache")
+        .expect("start exited container by name");
+    fake.stop_container("c1")
+        .expect("stop running container by id");
+    assert!(matches!(
+        fake.start_container("missing_box"),
+        Err(AdapterError::NotFound(_))
+    ));
+
+    assert_eq!(
+        fake.recorded_container_actions(),
+        vec![
+            (ContainerAction::Start, "redis_cache".to_string()),
+            (ContainerAction::Stop, "c1".to_string()),
+        ]
+    );
+
+    let snap = fake.sample_telemetry();
+    match snap.docker {
+        DockerTelemetry::Running {
+            running_count,
+            total_count,
+            containers,
+        } => {
+            assert_eq!(running_count, 1);
+            assert_eq!(total_count, 2);
+            assert_eq!(containers[0].state, "exited");
+            assert_eq!(containers[1].state, "running");
+        }
+        DockerTelemetry::Off => panic!("expected DockerTelemetry::Running"),
+    }
 }
