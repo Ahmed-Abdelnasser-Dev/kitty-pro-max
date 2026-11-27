@@ -1,14 +1,23 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::Context;
-use kpm_core::{CockpitSnapshot, DaemonCommand, DaemonResponse, KittyPort};
+use kpm_core::{CockpitSnapshot, DaemonCommand, DaemonResponse, HostAdapters, KittyPort};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::broadcast;
 
 use crate::daemon::DaemonEngine;
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
 
 /// Local Unix domain socket server exposing `DaemonEngine` snapshots and commands.
 pub struct DaemonServer<K: KittyPort + 'static> {
@@ -16,6 +25,7 @@ pub struct DaemonServer<K: KittyPort + 'static> {
     socket_path: PathBuf,
     engine: Arc<Mutex<DaemonEngine<K>>>,
     tx: broadcast::Sender<CockpitSnapshot>,
+    telemetry: Option<(Arc<dyn HostAdapters>, Duration)>,
 }
 
 impl<K: KittyPort + 'static> DaemonServer<K> {
@@ -44,7 +54,15 @@ impl<K: KittyPort + 'static> DaemonServer<K> {
             socket_path,
             engine,
             tx,
+            telemetry: None,
         })
+    }
+
+    /// Configures periodic background polling of `adapters` at `interval`.
+    #[must_use]
+    pub fn with_telemetry(mut self, adapters: Arc<dyn HostAdapters>, interval: Duration) -> Self {
+        self.telemetry = Some((adapters, interval));
+        self
     }
 
     /// Returns the bound Unix socket path.
@@ -55,6 +73,44 @@ impl<K: KittyPort + 'static> DaemonServer<K> {
 
     /// Serves incoming client connections until the task is aborted or shutdown is requested.
     pub async fn serve(self) -> anyhow::Result<()> {
+        let _poller = self.telemetry.map(|(adapters, interval)| {
+            let interval = interval.max(Duration::from_millis(10));
+            let has_initial = self
+                .engine
+                .lock()
+                .expect("daemon engine mutex")
+                .snapshot()
+                .telemetry
+                .is_some();
+            let engine = Arc::clone(&self.engine);
+            let tx = self.tx.clone();
+            AbortOnDrop(tokio::spawn(async move {
+                let start = if has_initial {
+                    tokio::time::Instant::now() + interval
+                } else {
+                    tokio::time::Instant::now()
+                };
+                let mut ticker = tokio::time::interval_at(start, interval);
+                ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+                loop {
+                    ticker.tick().await;
+                    let adapters_clone = Arc::clone(&adapters);
+                    let Ok(telemetry) =
+                        tokio::task::spawn_blocking(move || adapters_clone.sample_telemetry())
+                            .await
+                    else {
+                        break;
+                    };
+                    let snap = {
+                        let mut guard = engine.lock().expect("daemon engine mutex");
+                        guard.set_telemetry(telemetry);
+                        guard.snapshot()
+                    };
+                    let _ = tx.send(snap);
+                }
+            }))
+        });
+
         loop {
             let (stream, _) = self.listener.accept().await?;
             let engine = Arc::clone(&self.engine);
