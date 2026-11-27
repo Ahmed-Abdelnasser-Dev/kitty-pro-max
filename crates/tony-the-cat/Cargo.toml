@@ -1,0 +1,14 @@
+[package]
+name = "tony-the-cat"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+dirs.workspace = true
+kpm-core = { path = "../kpm-core" }
+
+[dev-dependencies]
+tempfile.workspace = true
