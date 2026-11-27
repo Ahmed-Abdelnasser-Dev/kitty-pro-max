@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use tempfile::TempDir;
 use tony_the_cat::config::RuntimePaths;
-use tony_the_cat::launcher::{LaunchOptions, build_launch_plan};
+use tony_the_cat::launcher::{LaunchOptions, build_daemon_args, build_launch_plan};
 
 #[test]
 fn launcher_builds_dedicated_kitty_os_window_command_with_layered_config_and_socket() {
@@ -30,6 +30,11 @@ fn launcher_builds_dedicated_kitty_os_window_command_with_layered_config_and_soc
         "--listen-on=unix:{}",
         plan.session.socket_path.display()
     )));
+    assert!(
+        plan.session
+            .daemon_socket_path
+            .starts_with(temp.path().join("xdg_runtime"))
+    );
 
     let c_idx = plan
         .args
@@ -40,4 +45,19 @@ fn launcher_builds_dedicated_kitty_os_window_command_with_layered_config_and_soc
         plan.args[c_idx + 1],
         plan.session.config_path.display().to_string()
     );
+
+    let daemon_args = build_daemon_args(
+        &plan,
+        Some(&temp.path().join("workspaces.toml")),
+        Some(&PathBuf::from("/usr/local/bin/kpm-ui")),
+        Some(&PathBuf::from("/tmp/project")),
+    );
+    assert!(daemon_args.contains(&"--socket".to_string()));
+    assert!(daemon_args.contains(&plan.session.daemon_socket_path.display().to_string()));
+    assert!(daemon_args.contains(&"--kitty-socket".to_string()));
+    assert!(daemon_args.contains(&plan.session.socket_path.display().to_string()));
+    assert!(daemon_args.contains(&"--ui-bin".to_string()));
+    assert!(daemon_args.contains(&"/usr/local/bin/kpm-ui".to_string()));
+    assert!(daemon_args.contains(&"--config".to_string()));
+    assert!(daemon_args.contains(&"--default-dir".to_string()));
 }
