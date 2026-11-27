@@ -11,4 +11,7 @@ dirs.workspace = true
 kpm-core = { path = "../kpm-core" }
 
 [dev-dependencies]
+kpm-daemon = { path = "../kpm-daemon" }
+serde_json.workspace = true
 tempfile.workspace = true
+tokio.workspace = true

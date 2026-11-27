@@ -1,4 +1,7 @@
-use kpm_core::{ContainerProvider, ContainerSummary, DockerTelemetry, ProcessRunner, SystemProcessRunner};
+use kpm_core::{
+    AdapterError, ContainerProvider, ContainerSummary, DockerTelemetry, ProcessRunner,
+    SystemProcessRunner,
+};
 
 /// Container status adapter probing `docker ps -a` and degrading quietly to `DockerTelemetry::Off`.
 #[derive(Debug)]
@@ -47,6 +50,40 @@ impl<R: ProcessRunner> ContainerProvider for DockerCliAdapter<R> {
         }
 
         parse_docker_ps_tsv(&output.stdout)
+    }
+
+    fn start_container(&self, id_or_name: &str) -> Result<(), AdapterError> {
+        self.run_container_action("start", id_or_name)
+    }
+
+    fn stop_container(&self, id_or_name: &str) -> Result<(), AdapterError> {
+        self.run_container_action("stop", id_or_name)
+    }
+}
+
+impl<R: ProcessRunner> DockerCliAdapter<R> {
+    fn run_container_action(&self, verb: &str, id_or_name: &str) -> Result<(), AdapterError> {
+        let target = id_or_name.trim();
+        if target.is_empty() {
+            return Err(AdapterError::InvalidInput(
+                "container id or name cannot be empty".into(),
+            ));
+        }
+
+        let args = vec![verb.to_string(), target.to_string()];
+        let output = self
+            .runner
+            .run(&self.docker_bin, &args)
+            .map_err(|err| AdapterError::Unavailable(format!("docker unavailable: {err}")))?;
+
+        if output.status_code != Some(0) {
+            return Err(AdapterError::CommandFailed {
+                command: format!("{} {verb} {target}", self.docker_bin),
+                code: output.status_code,
+                stderr: output.stderr.trim().to_string(),
+            });
+        }
+        Ok(())
     }
 }
 

@@ -73,6 +73,7 @@ impl<K: KittyPort + 'static> DaemonServer<K> {
 
     /// Serves incoming client connections until the task is aborted or shutdown is requested.
     pub async fn serve(self) -> anyhow::Result<()> {
+        let adapters_for_clients = self.telemetry.as_ref().map(|(a, _)| Arc::clone(a));
         let _poller = self.telemetry.map(|(adapters, interval)| {
             let interval = interval.max(Duration::from_millis(10));
             let has_initial = self
@@ -115,8 +116,9 @@ impl<K: KittyPort + 'static> DaemonServer<K> {
             let (stream, _) = self.listener.accept().await?;
             let engine = Arc::clone(&self.engine);
             let tx = self.tx.clone();
+            let adapters = adapters_for_clients.clone();
             tokio::spawn(async move {
-                let _ = handle_client(stream, engine, tx).await;
+                let _ = handle_client(stream, engine, tx, adapters).await;
             });
         }
     }
@@ -126,6 +128,7 @@ async fn handle_client<K: KittyPort + 'static>(
     stream: UnixStream,
     engine: Arc<Mutex<DaemonEngine<K>>>,
     tx: broadcast::Sender<CockpitSnapshot>,
+    adapters: Option<Arc<dyn HostAdapters>>,
 ) -> anyhow::Result<()> {
     let (read_half, mut write_half) = stream.into_split();
     let mut reader = BufReader::new(read_half);
@@ -160,20 +163,31 @@ async fn handle_client<K: KittyPort + 'static>(
                     sub_rx = Some(tx.subscribe());
                 }
 
-                let engine_clone = Arc::clone(&engine);
-                let (outcome, maybe_snapshot) = tokio::task::spawn_blocking(move || {
-                    let mut guard = engine_clone.lock().expect("daemon engine mutex");
-                    let outcome = guard.handle_command(cmd);
-                    let snap = if outcome.mutated {
-                        Some(guard.snapshot())
-                    } else {
-                        None
-                    };
-                    (outcome, snap)
-                })
-                .await?;
+                let (response, maybe_snapshot) = match cmd {
+                    DaemonCommand::StartContainer { container } => {
+                        run_container_command(&engine, adapters.as_ref(), true, container).await?
+                    }
+                    DaemonCommand::StopContainer { container } => {
+                        run_container_command(&engine, adapters.as_ref(), false, container).await?
+                    }
+                    other_cmd => {
+                        let engine_clone = Arc::clone(&engine);
+                        let (outcome, snap) = tokio::task::spawn_blocking(move || {
+                            let mut guard = engine_clone.lock().expect("daemon engine mutex");
+                            let outcome = guard.handle_command(other_cmd);
+                            let snap = if outcome.mutated {
+                                Some(guard.snapshot())
+                            } else {
+                                None
+                            };
+                            (outcome, snap)
+                        })
+                        .await?;
+                        (outcome.response, snap)
+                    }
+                };
 
-                write_response(&mut write_half, &outcome.response).await?;
+                write_response(&mut write_half, &response).await?;
 
                 if let Some(snap) = maybe_snapshot {
                     let _ = tx.send(snap);
@@ -191,6 +205,50 @@ async fn handle_client<K: KittyPort + 'static>(
     }
 
     Ok(())
+}
+
+async fn run_container_command<K: KittyPort + 'static>(
+    engine: &Arc<Mutex<DaemonEngine<K>>>,
+    adapters: Option<&Arc<dyn HostAdapters>>,
+    start: bool,
+    container: String,
+) -> anyhow::Result<(DaemonResponse, Option<CockpitSnapshot>)> {
+    let Some(adapters) = adapters else {
+        return Ok((
+            DaemonResponse::Error {
+                message: "container adapters unavailable".into(),
+            },
+            None,
+        ));
+    };
+
+    let adapters_clone = Arc::clone(adapters);
+    let engine_clone = Arc::clone(engine);
+    let result = tokio::task::spawn_blocking(move || {
+        let op_res = if start {
+            adapters_clone.start_container(&container)
+        } else {
+            adapters_clone.stop_container(&container)
+        };
+        match op_res {
+            Ok(()) => {
+                let telemetry = adapters_clone.sample_telemetry();
+                let mut guard = engine_clone.lock().expect("daemon engine mutex");
+                guard.set_telemetry(telemetry);
+                let snap = guard.snapshot();
+                (DaemonResponse::Ok, Some(snap))
+            }
+            Err(err) => (
+                DaemonResponse::Error {
+                    message: err.to_string(),
+                },
+                None,
+            ),
+        }
+    })
+    .await?;
+
+    Ok(result)
 }
 
 async fn write_response(

@@ -474,3 +474,85 @@ fn close_pane_and_remove_workspace_require_confirmation_only_for_active_child_pr
     assert_eq!(persisted.workspaces.len(), 1);
     assert_eq!(persisted.workspaces[0].name, "beta");
 }
+
+#[test]
+fn toggle_resources_pane_opens_focuses_and_closes_resources_pane_in_active_workspace() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let alpha_dir = temp.path().join("alpha");
+    fs::create_dir_all(&alpha_dir).expect("create alpha");
+
+    let fake_kitty = FakeKittyPort::with_initial_workspace("alpha", &alpha_dir);
+    let mut engine = DaemonEngine::bootstrap(
+        fake_kitty,
+        DaemonConfig {
+            workspaces_config_path: config_path,
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(alpha_dir),
+            chrome_window_ids: vec![],
+        },
+    )
+    .expect("bootstrap daemon");
+
+    engine.set_ui_launch(
+        Some(PathBuf::from("/usr/local/bin/kpm-ui")),
+        Some(PathBuf::from("/tmp/kpm-daemon.sock")),
+    );
+
+    // 1. First toggle opens the Resources pane inside the active workspace.
+    let open_out = engine.handle_command(DaemonCommand::ToggleResourcesPane);
+    assert!(open_out.mutated);
+    assert_eq!(open_out.response, DaemonResponse::Ok);
+
+    let snap = engine.snapshot();
+    assert_eq!(snap.workspaces[0].panes.len(), 2);
+    let shell_id = snap.workspaces[0].panes[0].id.clone();
+    let res_pane = &snap.workspaces[0].panes[1];
+    assert_eq!(res_pane.role, PaneRole::Resources);
+    assert_eq!(res_pane.title, "Resources");
+    assert!(res_pane.is_focused);
+
+    let ls = engine.kitty().ls().expect("kitty ls");
+    let launched = ls[0].workspaces[0]
+        .panes
+        .iter()
+        .find(|p| Some(p.id) == res_pane.kitty_window_id)
+        .expect("resources pane in kitty");
+    assert_eq!(
+        launched.cmdline,
+        vec![
+            "/usr/local/bin/kpm-ui".to_string(),
+            "--role".to_string(),
+            "resources".to_string(),
+            "--socket".to_string(),
+            "/tmp/kpm-daemon.sock".to_string(),
+        ]
+    );
+
+    // 2. Focusing another pane then toggling focuses the existing Resources pane without duplicating it.
+    assert_eq!(
+        engine
+            .handle_command(DaemonCommand::FocusPane {
+                pane_id: shell_id.clone(),
+            })
+            .response,
+        DaemonResponse::Ok
+    );
+    assert!(!engine.snapshot().workspaces[0].panes[1].is_focused);
+
+    let focus_out = engine.handle_command(DaemonCommand::ToggleResourcesPane);
+    assert!(focus_out.mutated);
+    assert_eq!(focus_out.response, DaemonResponse::Ok);
+    let focused_snap = engine.snapshot();
+    assert_eq!(focused_snap.workspaces[0].panes.len(), 2);
+    assert!(focused_snap.workspaces[0].panes[1].is_focused);
+
+    // 3. Toggling while the Resources pane is already focused closes it cleanly.
+    let close_out = engine.handle_command(DaemonCommand::ToggleResourcesPane);
+    assert!(close_out.mutated);
+    assert_eq!(close_out.response, DaemonResponse::Ok);
+    let closed_snap = engine.snapshot();
+    assert_eq!(closed_snap.workspaces[0].panes.len(), 1);
+    assert_eq!(closed_snap.workspaces[0].panes[0].id, shell_id);
+}

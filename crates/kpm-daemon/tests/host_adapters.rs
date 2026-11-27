@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use kpm_core::{
-    CommandOutput, ContainerProvider, DockerTelemetry, GpuTelemetry, HostAdapters, ProcessRunner,
+    AdapterError, CommandOutput, ContainerProvider, DockerTelemetry, GpuTelemetry, HostAdapters,
+    ProcessRunner,
 };
 use kpm_daemon::adapters::{
     DockerCliAdapter, GpuProbe, LinuxGpuProbe, LinuxHostAdapters, ProcTelemetryProvider,
@@ -259,9 +260,162 @@ fn docker_adapter_counts_running_containers_and_degrades_to_off_when_stopped_or_
 }
 
 #[test]
+fn docker_adapter_starts_and_stops_containers_and_handles_errors_gracefully() {
+    use std::sync::Arc;
+
+    type RecordedCalls = Arc<Mutex<Vec<(String, Vec<String>)>>>;
+
+    struct RecordingRunner {
+        calls: RecordedCalls,
+        responses: Mutex<VecDeque<Result<CommandOutput, io::Error>>>,
+    }
+
+    impl ProcessRunner for RecordingRunner {
+        fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, io::Error> {
+            self.calls
+                .lock()
+                .expect("calls")
+                .push((program.to_string(), args.to_vec()));
+            self.responses
+                .lock()
+                .expect("responses")
+                .pop_front()
+                .expect("response")
+        }
+    }
+
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let runner = RecordingRunner {
+        calls: Arc::clone(&calls),
+        responses: Mutex::new(VecDeque::from(vec![
+            Ok(CommandOutput {
+                status_code: Some(0),
+                stdout: "wp_nginx\n".into(),
+                stderr: String::new(),
+            }),
+            Ok(CommandOutput {
+                status_code: Some(0),
+                stdout: "wp_nginx\n".into(),
+                stderr: String::new(),
+            }),
+            Ok(CommandOutput {
+                status_code: Some(1),
+                stdout: String::new(),
+                stderr: "No such container: ghost".into(),
+            }),
+            Err(io::Error::new(io::ErrorKind::NotFound, "docker missing")),
+        ])),
+    };
+
+    let adapter = DockerCliAdapter::with_runner("docker", runner);
+    adapter.start_container("wp_nginx").expect("start container");
+    adapter.stop_container("wp_nginx").expect("stop container");
+
+    let failed = adapter.start_container("ghost").unwrap_err();
+    assert!(
+        matches!(failed, AdapterError::CommandFailed { code: Some(1), .. }),
+        "expected CommandFailed, got {failed:?}"
+    );
+    let unavailable = adapter.stop_container("wp_nginx").unwrap_err();
+    assert!(
+        matches!(unavailable, AdapterError::Unavailable(_)),
+        "expected Unavailable, got {unavailable:?}"
+    );
+    assert!(matches!(
+        adapter.start_container("   "),
+        Err(AdapterError::InvalidInput(_))
+    ));
+
+    let recorded = calls.lock().expect("calls").clone();
+    assert_eq!(
+        recorded[0],
+        ("docker".to_string(), vec!["start".into(), "wp_nginx".into()])
+    );
+    assert_eq!(
+        recorded[1],
+        ("docker".to_string(), vec!["stop".into(), "wp_nginx".into()])
+    );
+}
+
+#[test]
+fn proc_telemetry_provider_samples_top_processes_with_tricky_names_and_vanished_pids() {
+    let temp = TempDir::new().expect("tempdir");
+    let proc_dir = temp.path();
+
+    fs::write(proc_dir.join("stat"), "cpu  1000 0 500 8500 0 0 0 0 0 0\n").expect("stat 1");
+
+    // Helper closure to create a /proc/<pid> entry with stat, statm, comm.
+    let write_proc = |pid: u32, stat_comm: &str, comm_file: &str, ticks: u64, rss_pages: u64| {
+        let dir = proc_dir.join(pid.to_string());
+        fs::create_dir_all(&dir).expect("mkdir pid");
+        // Fields after (comm): state(0) .. utime(11) stime(12) .. starttime(19) .. rss(21)
+        let mut tail = vec!["0"; 22];
+        tail[0] = "S";
+        let utime_str = ticks.to_string();
+        tail[11] = &utime_str;
+        tail[12] = "0";
+        tail[19] = "42";
+        let rss_str = rss_pages.to_string();
+        tail[21] = &rss_str;
+        fs::write(
+            dir.join("stat"),
+            format!("{pid} ({stat_comm}) {}\n", tail.join(" ")),
+        )
+        .expect("write proc stat");
+        fs::write(dir.join("statm"), format!("4000 {rss_pages} 100 10 0 50 0\n"))
+            .expect("write proc statm");
+        fs::write(dir.join("comm"), format!("{comm_file}\n")).expect("write proc comm");
+    };
+
+    write_proc(101, "Web Content) worker", "Web Content) w", 100, 1000);
+    write_proc(102, "rustc", "rustc", 200, 4000);
+    write_proc(103, "sleepy", "sleepy", 50, 2000);
+    // Vanished / malformed pids and non-pid dirs must be ignored without panicking.
+    fs::create_dir_all(proc_dir.join("9999")).expect("mkdir vanished");
+    fs::create_dir_all(proc_dir.join("9998")).expect("mkdir malformed");
+    fs::write(proc_dir.join("9998/stat"), "9998 (broken\n").expect("write malformed stat");
+    fs::create_dir_all(proc_dir.join("self")).expect("mkdir self");
+
+    let no_gpu = LinuxGpuProbe::with_sources(
+        "missing-nvidia-smi",
+        temp.path().join("no_drm"),
+        ScriptedRunner::from_results(vec![
+            Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
+            Err(io::Error::new(io::ErrorKind::NotFound, "missing")),
+        ]),
+    );
+
+    let provider = ProcTelemetryProvider::with_sources(proc_dir.to_path_buf(), Box::new(no_gpu));
+    let t0 = Instant::now();
+    let first = provider.sample_host_at(t0);
+    assert_eq!(first.top_processes.len(), 3);
+    // On first sample cpu_percent is 0.0 for all, so sorted descending by rss_bytes.
+    assert_eq!(first.top_processes[0].pid, 102);
+    assert_eq!(first.top_processes[0].rss_bytes, 4000 * 4096);
+    assert_eq!(first.top_processes[1].pid, 103);
+    assert_eq!(first.top_processes[2].pid, 101);
+    assert_eq!(first.top_processes[2].name, "Web Content) w");
+
+    // Second sample: total system cpu delta = 1000 ticks.
+    // pid 101 gains 250 ticks (25.0%), pid 102 gains 100 ticks (10.0%), pid 103 vanishes.
+    fs::write(proc_dir.join("stat"), "cpu  1200 0 650 9150 0 0 0 0 0 0\n").expect("stat 2");
+    write_proc(101, "Web Content) worker", "Web Content) w", 350, 1000);
+    write_proc(102, "rustc", "rustc", 300, 4000);
+    fs::remove_dir_all(proc_dir.join("103")).expect("remove pid 103");
+
+    let second = provider.sample_host_at(t0 + Duration::from_secs(2));
+    assert_eq!(second.top_processes.len(), 2);
+    assert_eq!(second.top_processes[0].pid, 101);
+    assert!((second.top_processes[0].cpu_percent - 25.0).abs() < 0.01);
+    assert_eq!(second.top_processes[1].pid, 102);
+    assert!((second.top_processes[1].cpu_percent - 10.0).abs() < 0.01);
+}
+
+#[test]
 fn linux_host_adapters_samples_real_proc_meminfo_without_panicking() {
     let adapters = LinuxHostAdapters::new();
     let snap = adapters.sample_telemetry();
     assert!(snap.ram_total_bytes > 0, "expected nonzero host RAM total");
     assert!(snap.ram_used_bytes <= snap.ram_total_bytes);
+    assert!(!snap.top_processes.is_empty(), "expected live top processes");
 }

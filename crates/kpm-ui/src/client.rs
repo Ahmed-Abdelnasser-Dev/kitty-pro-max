@@ -17,6 +17,7 @@ use tokio::sync::mpsc;
 
 use crate::dock::{DockAction, DockApp};
 use crate::rail::{RailAction, RailApp};
+use crate::resources::{ResourcesAction, ResourcesApp};
 use crate::theme::Theme;
 
 struct TerminalGuard;
@@ -80,15 +81,46 @@ impl PaneApp for RailApp {
     }
 }
 
+/// Maps a `DockAction` into an optional `DaemonCommand` dispatched to `kpm-daemon`.
+#[must_use]
+pub fn dock_action_to_command(action: DockAction) -> Option<DaemonCommand> {
+    match action {
+        DockAction::ToggleResources => Some(DaemonCommand::ToggleResourcesPane),
+        DockAction::None | DockAction::Quit => None,
+    }
+}
+
 impl PaneApp for DockApp {
     fn apply_response(&mut self, resp: DaemonResponse) {
         self.apply_response(resp);
     }
 
     fn handle_event(&mut self, ev: Event) -> PaneLoopAction {
+        let action = self.handle_event(ev);
+        if action == DockAction::Quit {
+            return PaneLoopAction::Quit;
+        }
+        match dock_action_to_command(action) {
+            Some(cmd) => PaneLoopAction::SendCommand(cmd),
+            None => PaneLoopAction::None,
+        }
+    }
+
+    fn render(&mut self, frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect) {
+        self.render(frame, area);
+    }
+}
+
+impl PaneApp for ResourcesApp {
+    fn apply_response(&mut self, resp: DaemonResponse) {
+        self.apply_response(resp);
+    }
+
+    fn handle_event(&mut self, ev: Event) -> PaneLoopAction {
         match self.handle_event(ev) {
-            DockAction::None | DockAction::ToggleResources => PaneLoopAction::None,
-            DockAction::Quit => PaneLoopAction::Quit,
+            ResourcesAction::None => PaneLoopAction::None,
+            ResourcesAction::SendCommand(cmd) => PaneLoopAction::SendCommand(cmd),
+            ResourcesAction::Quit => PaneLoopAction::Quit,
         }
     }
 
@@ -109,7 +141,22 @@ pub async fn run_rail_with_theme(socket_path: &Path, theme: Theme) -> anyhow::Re
 
 /// Connects to `kpm-daemon` over `socket_path` and runs the single-line Bottom Telemetry Dock.
 pub async fn run_dock(socket_path: &Path) -> anyhow::Result<()> {
-    run_pane(socket_path, DockApp::new(Theme::from_env())).await
+    run_dock_with_theme(socket_path, Theme::from_env()).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the Bottom Telemetry Dock with an explicit `Theme`.
+pub async fn run_dock_with_theme(socket_path: &Path, theme: Theme) -> anyhow::Result<()> {
+    run_pane(socket_path, DockApp::new(theme)).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the live Resources detail **Pane**.
+pub async fn run_resources(socket_path: &Path) -> anyhow::Result<()> {
+    run_resources_with_theme(socket_path, Theme::from_env()).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the Resources detail **Pane** with an explicit `Theme`.
+pub async fn run_resources_with_theme(socket_path: &Path, theme: Theme) -> anyhow::Result<()> {
+    run_pane(socket_path, ResourcesApp::new(theme)).await
 }
 
 async fn run_pane<A: PaneApp>(socket_path: &Path, mut app: A) -> anyhow::Result<()> {
