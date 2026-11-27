@@ -63,6 +63,7 @@ fn sample_snapshot() -> CockpitSnapshot {
                 source_root: "Programming".into(),
             },
         ],
+        telemetry: None,
     }
 }
 

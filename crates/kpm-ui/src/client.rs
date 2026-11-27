@@ -15,6 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::mpsc;
 
+use crate::dock::{DockAction, DockApp};
 use crate::rail::{RailAction, RailApp};
 use crate::theme::Theme;
 
@@ -49,8 +50,64 @@ fn restore_terminal() {
     let _ = disable_raw_mode();
 }
 
+trait PaneApp {
+    fn apply_response(&mut self, resp: DaemonResponse);
+    fn handle_event(&mut self, ev: Event) -> PaneLoopAction;
+    fn render(&mut self, frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect);
+}
+
+enum PaneLoopAction {
+    None,
+    SendCommand(DaemonCommand),
+    Quit,
+}
+
+impl PaneApp for RailApp {
+    fn apply_response(&mut self, resp: DaemonResponse) {
+        self.apply_response(resp);
+    }
+
+    fn handle_event(&mut self, ev: Event) -> PaneLoopAction {
+        match self.handle_event(ev) {
+            RailAction::None => PaneLoopAction::None,
+            RailAction::SendCommand(cmd) => PaneLoopAction::SendCommand(cmd),
+            RailAction::Quit => PaneLoopAction::Quit,
+        }
+    }
+
+    fn render(&mut self, frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect) {
+        self.render(frame, area);
+    }
+}
+
+impl PaneApp for DockApp {
+    fn apply_response(&mut self, resp: DaemonResponse) {
+        self.apply_response(resp);
+    }
+
+    fn handle_event(&mut self, ev: Event) -> PaneLoopAction {
+        match self.handle_event(ev) {
+            DockAction::None | DockAction::ToggleResources => PaneLoopAction::None,
+            DockAction::Quit => PaneLoopAction::Quit,
+        }
+    }
+
+    fn render(&mut self, frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect) {
+        self.render(frame, area);
+    }
+}
+
 /// Connects to `kpm-daemon` over `socket_path` and runs the interactive vertical **Workspace** rail.
 pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
+    run_pane(socket_path, RailApp::new(Theme::from_env())).await
+}
+
+/// Connects to `kpm-daemon` over `socket_path` and runs the single-line Bottom Telemetry Dock.
+pub async fn run_dock(socket_path: &Path) -> anyhow::Result<()> {
+    run_pane(socket_path, DockApp::new(Theme::from_env())).await
+}
+
+async fn run_pane<A: PaneApp>(socket_path: &Path, mut app: A) -> anyhow::Result<()> {
     let stream = connect_with_retry(socket_path, Duration::from_secs(5)).await?;
     let (read_half, mut write_half) = stream.into_split();
     write_command(&mut write_half, &DaemonCommand::Subscribe).await?;
@@ -84,7 +141,6 @@ pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
     let _guard = TerminalGuard::acquire()?;
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
-    let mut app = RailApp::new(Theme::from_env());
 
     loop {
         terminal.draw(|frame| app.render(frame, frame.area()))?;
@@ -95,9 +151,9 @@ pub async fn run_rail(socket_path: &Path) -> anyhow::Result<()> {
             }
             Some(ev) = ev_rx.recv() => {
                 match app.handle_event(ev) {
-                    RailAction::None => {}
-                    RailAction::Quit => break,
-                    RailAction::SendCommand(cmd) => {
+                    PaneLoopAction::None => {}
+                    PaneLoopAction::Quit => break,
+                    PaneLoopAction::SendCommand(cmd) => {
                         write_command(&mut write_half, &cmd).await?;
                     }
                 }

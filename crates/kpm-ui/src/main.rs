@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 
 use clap::{Parser, ValueEnum};
-use kpm_ui::client::run_rail;
+use kpm_ui::client::{run_dock, run_rail};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum UiRole {
     Rail,
+    Dock,
 }
 
 #[derive(Debug, Parser)]
@@ -25,5 +26,6 @@ async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
     match cli.role {
         UiRole::Rail => run_rail(&cli.socket).await,
+        UiRole::Dock => run_dock(&cli.socket).await,
     }
 }
