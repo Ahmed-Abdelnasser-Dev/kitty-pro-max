@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use kpm_core::{
     CockpitSnapshot, DaemonCommand, DaemonResponse, DockEdge, DockSize, KittyCliPort,
-    LaunchDockRequest, PaneRole, SystemProcessRunner,
+    LaunchDockRequest, LayoutPreset, PaneRole, SystemProcessRunner,
 };
 use kpm_daemon::adapters::LinuxHostAdapters;
 use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
@@ -297,6 +297,37 @@ async fn milestone_1_cockpit_end_to_end_with_real_kitty_daemon_and_telemetry() {
     })
     .await;
     assert_eq!(closed_res.workspaces[0].panes.len(), 1);
+
+    // 3b. Exercise Top Strip QuickAction (Shell) and Layout Presets (50/50, Focus, 70/30) against real Kitty.
+    send_cmd(
+        &mut w,
+        &DaemonCommand::QuickAction {
+            role: PaneRole::Shell,
+            force_new: false,
+        },
+    )
+    .await;
+    let shell_spawned =
+        read_until_snapshot(&mut reader, |s| s.workspaces[0].panes.len() == 2).await;
+    assert_eq!(shell_spawned.workspaces[0].panes[1].role, PaneRole::Shell);
+
+    for preset in [
+        LayoutPreset::Split50_50,
+        LayoutPreset::Focus,
+        LayoutPreset::Split70_30,
+    ] {
+        send_cmd(
+            &mut w,
+            &DaemonCommand::SetLayoutPreset {
+                workspace_id: "ws-1".into(),
+                preset,
+            },
+        )
+        .await;
+        let updated =
+            read_until_snapshot(&mut reader, |s| s.workspaces[0].layout == preset).await;
+        assert_eq!(updated.workspaces[0].layout, preset);
+    }
 
     // 4. Verify periodic telemetry polling broadcasts CPU% (second sample has CPU delta).
     let polled = read_until_snapshot(&mut reader, |s| {

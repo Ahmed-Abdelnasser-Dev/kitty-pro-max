@@ -67,6 +67,18 @@ fn ipc_commands_and_snapshot_round_trip_as_ndjson() {
         DaemonCommand::StopContainer {
             container: "e7d3769b7853".into(),
         },
+        DaemonCommand::QuickAction {
+            role: PaneRole::Claude,
+            force_new: false,
+        },
+        DaemonCommand::QuickAction {
+            role: PaneRole::Shell,
+            force_new: true,
+        },
+        DaemonCommand::SetLayoutPreset {
+            workspace_id: "ws-1".into(),
+            preset: LayoutPreset::Split50_50,
+        },
     ];
 
     for cmd in commands {

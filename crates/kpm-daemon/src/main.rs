@@ -3,9 +3,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use clap::Parser;
-use kpm_core::{DockEdge, DockSize, KittyCliPort, LaunchDockRequest, SystemProcessRunner};
+use kpm_core::{KittyCliPort, SystemProcessRunner};
 use kpm_daemon::adapters::LinuxHostAdapters;
-use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
+use kpm_daemon::daemon::{DaemonConfig, DaemonEngine, startup_dock_requests};
 use kpm_daemon::folders::default_seed_roots;
 use kpm_daemon::persistence::default_workspaces_config_path;
 use kpm_daemon::server::DaemonServer;
@@ -41,7 +41,7 @@ struct Cli {
     #[arg(long = "chrome-window-id")]
     chrome_window_ids: Vec<u64>,
 
-    /// Optional `kpm-ui` binary path; if provided, launches the left Workspace Rail dock automatically.
+    /// Optional `kpm-ui` binary path; if provided, launches the Cockpit chrome docks (rail, topbar, dock).
     #[arg(long)]
     ui_bin: Option<PathBuf>,
 
@@ -81,37 +81,9 @@ async fn main() -> anyhow::Result<()> {
     engine.poll_telemetry(adapters.as_ref());
 
     if let Some(ui_bin) = cli.ui_bin {
-        engine.launch_dock(&LaunchDockRequest {
-            edge: DockEdge::Left,
-            size: DockSize::Cells(cli.rail_width),
-            skip_focus: true,
-            title: Some("rail".into()),
-            cwd: None,
-            command: vec![
-                ui_bin.display().to_string(),
-                "--role".into(),
-                "rail".into(),
-                "--socket".into(),
-                cli.socket.display().to_string(),
-            ],
-            env: vec![],
-        })?;
-
-        engine.launch_dock(&LaunchDockRequest {
-            edge: DockEdge::Bottom,
-            size: DockSize::Cells(1),
-            skip_focus: true,
-            title: Some("dock".into()),
-            cwd: None,
-            command: vec![
-                ui_bin.display().to_string(),
-                "--role".into(),
-                "dock".into(),
-                "--socket".into(),
-                cli.socket.display().to_string(),
-            ],
-            env: vec![],
-        })?;
+        for req in startup_dock_requests(&ui_bin, &cli.socket, cli.rail_width) {
+            engine.launch_dock(&req)?;
+        }
     }
 
     let interval = Duration::from_millis(cli.telemetry_interval_ms.max(100));

@@ -68,6 +68,16 @@ pub enum DaemonCommand {
     StartContainer { container: String },
     /// Stops a running Docker container by id or name and refreshes telemetry.
     StopContainer { container: String },
+    /// Triggers a Top Strip quick action for `role` in the active **Workspace** (focusing existing AI panes unless `force_new`).
+    QuickAction {
+        role: PaneRole,
+        force_new: bool,
+    },
+    /// Applies a `LayoutPreset` (`70/30`, `50/50`, `Focus`) to the target **Workspace** and persists it.
+    SetLayoutPreset {
+        workspace_id: String,
+        preset: LayoutPreset,
+    },
 }
 
 /// Target of a destructive action awaiting user confirmation.

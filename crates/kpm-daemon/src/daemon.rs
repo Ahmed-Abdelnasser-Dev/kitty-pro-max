@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context;
 use kpm_core::{
-    CockpitOsWindow, CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse,
-    FolderSuggestion, HostAdapters, KittyError, KittyPort, LaunchDockRequest, LaunchPaneRequest,
-    LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot, PaneState, SplitLocation,
-    TelemetrySnapshot, Workspace, WorkspaceSnapshot, WorkspaceState,
+    CockpitOsWindow, CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, DockEdge,
+    DockSize, FolderSuggestion, HostAdapters, KittyError, KittyPort, LaunchDockRequest,
+    LaunchPaneRequest, LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot,
+    PaneState, SplitLocation, TelemetrySnapshot, Workspace, WorkspaceSnapshot, WorkspaceState,
 };
 
 use crate::folders::{
@@ -42,6 +42,39 @@ impl Default for DaemonConfig {
 pub struct CommandOutcome {
     pub response: DaemonResponse,
     pub mutated: bool,
+}
+
+/// Builds the startup chrome dock requests (`rail`, `topbar`, and `dock`) for `kpm-ui`.
+#[must_use]
+pub fn startup_dock_requests(
+    ui_bin: &Path,
+    socket_path: &Path,
+    rail_width: u16,
+) -> Vec<LaunchDockRequest> {
+    let ui_bin_str = ui_bin.display().to_string();
+    let socket_str = socket_path.display().to_string();
+    [
+        (DockEdge::Left, DockSize::Cells(rail_width), "rail"),
+        (DockEdge::Top, DockSize::Cells(1), "topbar"),
+        (DockEdge::Bottom, DockSize::Cells(1), "dock"),
+    ]
+    .into_iter()
+    .map(|(edge, size, role)| LaunchDockRequest {
+        edge,
+        size,
+        skip_focus: true,
+        title: Some(role.to_string()),
+        cwd: None,
+        command: vec![
+            ui_bin_str.clone(),
+            "--role".into(),
+            role.to_string(),
+            "--socket".into(),
+            socket_str.clone(),
+        ],
+        env: vec![],
+    })
+    .collect()
 }
 
 /// Single authoritative owner of **Workspace** state, `workspaces.toml`, and `KittyPort`.
@@ -282,6 +315,13 @@ impl<K: KittyPort> DaemonEngine<K> {
                     mutated: false,
                 }
             }
+            DaemonCommand::QuickAction { role, force_new } => {
+                outcome_from_result(self.quick_action(role, force_new))
+            }
+            DaemonCommand::SetLayoutPreset {
+                workspace_id,
+                preset,
+            } => outcome_from_result(self.set_layout_preset(&workspace_id, preset)),
         }
     }
 
@@ -907,6 +947,49 @@ impl<K: KittyPort> DaemonEngine<K> {
             response: DaemonResponse::Ok,
             mutated: true,
         })
+    }
+
+    fn quick_action(&mut self, role: PaneRole, force_new: bool) -> anyhow::Result<()> {
+        self.sync_from_kitty()?;
+        let active_ws_id = self
+            .active_workspace_id
+            .clone()
+            .context("no active workspace")?;
+
+        if !force_new && matches!(role, PaneRole::Claude | PaneRole::Gemini | PaneRole::Codex) {
+            let ws_idx = self.find_workspace_index(&active_ws_id)?;
+            if let Some(existing_pane_id) = self.workspaces[ws_idx]
+                .panes
+                .iter()
+                .find(|p| p.role == role)
+                .map(|p| p.id.clone())
+            {
+                return self.focus_pane(&existing_pane_id);
+            }
+        }
+
+        self.add_pane(&active_ws_id, role)
+    }
+
+    fn set_layout_preset(&mut self, workspace_id: &str, preset: LayoutPreset) -> anyhow::Result<()> {
+        self.sync_from_kitty()?;
+        let ws_idx = self.find_workspace_index(workspace_id)?;
+        let tab_id = self.workspaces[ws_idx]
+            .kitty_tab_id
+            .context("workspace has no live kitty tab")?;
+        let main_window_id = self.workspaces[ws_idx]
+            .panes
+            .iter()
+            .find_map(|p| p.kitty_window_id)
+            .context("workspace has no live kitty pane")?;
+
+        self.kitty
+            .set_layout_preset(tab_id, main_window_id, preset)?;
+        self.workspaces[ws_idx].layout = preset;
+        self.persist()?;
+        self.sync_from_kitty()?;
+        self.revision += 1;
+        Ok(())
     }
 
     fn find_workspace_index(&self, workspace_id: &str) -> anyhow::Result<usize> {
