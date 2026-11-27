@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -121,4 +121,49 @@ pub fn build_launch_plan(
         args,
         session,
     })
+}
+
+/// Resolves a sibling helper binary next to the current executable, falling back to `PATH`.
+#[must_use]
+pub fn resolve_sibling_binary(name: &str) -> PathBuf {
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return candidate;
+        }
+    }
+    PathBuf::from(name)
+}
+
+/// Builds CLI arguments for spawning `kpm-daemon` paired with this Kitty session.
+#[must_use]
+pub fn build_daemon_args(
+    plan: &LaunchPlan,
+    workspaces_config: Option<&Path>,
+    ui_bin: Option<&Path>,
+    default_dir: Option<&Path>,
+) -> Vec<String> {
+    let mut args = vec![
+        "--socket".to_string(),
+        plan.session.daemon_socket_path.display().to_string(),
+        "--kitty-socket".to_string(),
+        plan.session.socket_path.display().to_string(),
+        "--kitty-bin".to_string(),
+        plan.program.clone(),
+    ];
+    if let Some(cfg) = workspaces_config {
+        args.push("--config".to_string());
+        args.push(cfg.display().to_string());
+    }
+    if let Some(ui) = ui_bin {
+        args.push("--ui-bin".to_string());
+        args.push(ui.display().to_string());
+    }
+    if let Some(dir) = default_dir {
+        args.push("--default-dir".to_string());
+        args.push(dir.display().to_string());
+    }
+    args
 }

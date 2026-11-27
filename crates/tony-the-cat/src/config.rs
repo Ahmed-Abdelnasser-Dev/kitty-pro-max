@@ -46,6 +46,7 @@ pub struct RuntimeSession {
     pub runtime_dir: PathBuf,
     pub config_path: PathBuf,
     pub socket_path: PathBuf,
+    pub daemon_socket_path: PathBuf,
     pub user_kitty_conf: Option<PathBuf>,
 }
 
@@ -125,6 +126,7 @@ pub fn prepare_runtime_session_with_socket(
         None => runtime_dir.join(format!("kitty-{}.sock", paths.session_id)),
     };
     let config_path = runtime_dir.join(format!("kitty-{}.conf", paths.session_id));
+    let daemon_socket_path = runtime_dir.join(format!("daemon-{}.sock", paths.session_id));
 
     let rendered = render_runtime_kitty_conf(user_kitty_conf.as_deref(), &socket_path);
     fs::write(&config_path, rendered)
@@ -134,6 +136,7 @@ pub fn prepare_runtime_session_with_socket(
         runtime_dir,
         config_path,
         socket_path,
+        daemon_socket_path,
         user_kitty_conf,
     })
 }

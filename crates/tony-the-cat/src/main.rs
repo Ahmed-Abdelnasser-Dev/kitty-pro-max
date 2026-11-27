@@ -1,10 +1,39 @@
 use std::fs;
 use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
 
 use clap::Parser;
 use tony_the_cat::config::RuntimePaths;
 use tony_the_cat::desktop::{default_applications_dir, install_desktop_entry};
-use tony_the_cat::launcher::{LaunchOptions, build_launch_plan};
+use tony_the_cat::launcher::{
+    LaunchOptions, build_daemon_args, build_launch_plan, resolve_sibling_binary,
+};
+
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
+        if let Some(mut child) = self.0.take() {
+            child.wait()
+        } else {
+            unreachable!("child already consumed")
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
 
 #[derive(Debug, Parser)]
 #[command(
@@ -47,6 +76,10 @@ struct Cli {
     /// Override Exec command written into the `.desktop` entry.
     #[arg(long)]
     desktop_exec: Option<String>,
+
+    /// Override `workspaces.toml` path passed to `kpm-daemon`.
+    #[arg(long)]
+    workspaces_config: Option<PathBuf>,
 }
 
 fn main() -> anyhow::Result<()> {
@@ -66,6 +99,7 @@ fn main() -> anyhow::Result<()> {
     }
 
     let paths = RuntimePaths::from_env();
+    let default_dir = cli.directory.clone();
     let plan = build_launch_plan(
         &paths,
         &LaunchOptions {
@@ -87,17 +121,27 @@ fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    #[cfg(unix)]
-    {
-        Err(plan.exec())
+    let mut kitty_child = ChildGuard::new(plan.spawn()?);
+    let _port = plan.wait_for_socket(Duration::from_secs(10))?;
+
+    let daemon_bin = resolve_sibling_binary("kpm-daemon");
+    let ui_bin = resolve_sibling_binary("kpm-ui");
+    let daemon_args = build_daemon_args(
+        &plan,
+        cli.workspaces_config.as_deref(),
+        Some(&ui_bin),
+        default_dir.as_deref(),
+    );
+    let _daemon_child = ChildGuard::new(
+        Command::new(&daemon_bin)
+            .args(&daemon_args)
+            .stdin(Stdio::null())
+            .spawn()?,
+    );
+
+    let status = kitty_child.wait()?;
+    if !status.success() {
+        anyhow::bail!("kitty exited with status {status}");
     }
-    #[cfg(not(unix))]
-    {
-        let mut child = plan.spawn()?;
-        let status = child.wait()?;
-        if !status.success() {
-            anyhow::bail!("kitty exited with status {status}");
-        }
-        Ok(())
-    }
+    Ok(())
 }
