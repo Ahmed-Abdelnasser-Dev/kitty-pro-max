@@ -6,7 +6,10 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use tony_the_cat::config::RuntimePaths;
 use tony_the_cat::ctl::{CtlArgs, execute_ctl};
-use tony_the_cat::desktop::{default_applications_dir, install_desktop_entry};
+use tony_the_cat::desktop::{
+    default_applications_dir, default_icons_dir, install_desktop_entry_with_icon,
+    install_desktop_icon,
+};
 use tony_the_cat::launcher::{
     LaunchOptions, build_daemon_args, build_launch_plan, resolve_sibling_binary,
 };
@@ -81,6 +84,10 @@ struct Cli {
     #[arg(long)]
     desktop_exec: Option<String>,
 
+    /// Override Icon name or path written into the `.desktop` entry.
+    #[arg(long)]
+    desktop_icon: Option<String>,
+
     /// Override `workspaces.toml` path passed to `kpm-daemon`.
     #[arg(long)]
     workspaces_config: Option<PathBuf>,
@@ -107,8 +114,18 @@ fn main() -> anyhow::Result<()> {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|_| "tony-the-cat".to_string()),
         };
-        let path = install_desktop_entry(&target_dir, &exec_cmd)?;
-        println!("Installed desktop entry at {}", path.display());
+        let icon_ref = match cli.desktop_icon {
+            Some(icon) => icon,
+            None => install_desktop_icon(&default_icons_dir())?
+                .display()
+                .to_string(),
+        };
+        let path = install_desktop_entry_with_icon(&target_dir, &exec_cmd, &icon_ref)?;
+        println!(
+            "Installed desktop entry at {} (icon: {})",
+            path.display(),
+            icon_ref
+        );
         return Ok(());
     }
 
