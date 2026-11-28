@@ -2,8 +2,8 @@ use crossterm::event::{
     Event, KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use kpm_core::{
-    CockpitSnapshot, ContainerSummary, DaemonCommand, DaemonResponse, DockerTelemetry,
-    GpuTelemetry, ProcessMetrics, TelemetrySnapshot,
+    CockpitSnapshot, ContainerState, ContainerSummary, DaemonCommand, DaemonResponse,
+    DockerTelemetry, GpuTelemetry, ProcessMetrics, TelemetrySnapshot,
 };
 use kpm_ui::client::dock_action_to_command;
 use kpm_ui::dock::DockAction;
@@ -68,14 +68,14 @@ fn sample_snapshot() -> CockpitSnapshot {
                         id: "c1".into(),
                         name: "wp_nginx".into(),
                         image: "nginx:alpine".into(),
-                        state: "running".into(),
+                        state: ContainerState::Running,
                         status: "Up 2 hours".into(),
                     },
                     ContainerSummary {
                         id: "c2".into(),
                         name: "redis_cache".into(),
                         image: "redis:7".into(),
-                        state: "exited".into(),
+                        state: ContainerState::Exited,
                         status: "Exited (0) 3 days ago".into(),
                     },
                 ],

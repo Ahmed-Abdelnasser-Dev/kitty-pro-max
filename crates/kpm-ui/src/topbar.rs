@@ -9,8 +9,11 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
+use crate::layout_util::{
+    clip_spans_to_width, rect_contains, sanitize_display, tail_cells, truncate_cells,
+};
 use crate::theme::Theme;
 
 /// High-level outcome produced by handling an input event in the Top Quick-Action Strip.
@@ -96,7 +99,6 @@ impl TopbarApp {
         }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         match key.code {
-            KeyCode::Char('q') => TopbarAction::Quit,
             KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 TopbarAction::Quit
             }
@@ -371,88 +373,4 @@ fn push_span(spans: &mut Vec<Span<'static>>, cursor_x: &mut u16, text: String, s
     let w = text.width() as u16;
     spans.push(Span::styled(text, style));
     *cursor_x = cursor_x.saturating_add(w);
-}
-
-fn rect_contains(rect: Rect, x: u16, y: u16) -> bool {
-    x >= rect.x
-        && x < rect.x.saturating_add(rect.width)
-        && y >= rect.y
-        && y < rect.y.saturating_add(rect.height)
-}
-
-fn sanitize_display(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect()
-}
-
-fn truncate_cells(text: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    if text.width() <= max_width {
-        return text.to_string();
-    }
-    let mut out = String::new();
-    let mut used = 0usize;
-    let limit = max_width.saturating_sub(1);
-    for ch in text.chars() {
-        let w = ch.width().unwrap_or(0);
-        if used + w > limit {
-            break;
-        }
-        out.push(ch);
-        used += w;
-    }
-    out.push('…');
-    out
-}
-
-fn tail_cells(text: &str, max_width: usize) -> String {
-    if max_width == 0 {
-        return String::new();
-    }
-    if text.width() <= max_width {
-        return text.to_string();
-    }
-    let limit = max_width.saturating_sub(1);
-    let mut rev_chars = Vec::new();
-    let mut used = 0usize;
-    for ch in text.chars().rev() {
-        let w = ch.width().unwrap_or(0);
-        if used + w > limit {
-            break;
-        }
-        rev_chars.push(ch);
-        used += w;
-    }
-    rev_chars.reverse();
-    let mut out = String::from("…");
-    for ch in rev_chars {
-        out.push(ch);
-    }
-    out
-}
-
-fn clip_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
-    let mut remaining = max_width;
-    let mut out = Vec::new();
-    for span in spans {
-        if remaining == 0 {
-            break;
-        }
-        let mut kept = String::new();
-        for ch in span.content.chars() {
-            let w = ch.width().unwrap_or(0);
-            if w > remaining {
-                break;
-            }
-            remaining -= w;
-            kept.push(ch);
-        }
-        if !kept.is_empty() {
-            out.push(Span::styled(kept, span.style));
-        }
-    }
-    out
 }

@@ -3,8 +3,9 @@ use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tony_the_cat::config::RuntimePaths;
+use tony_the_cat::ctl::{CtlArgs, execute_ctl};
 use tony_the_cat::desktop::{default_applications_dir, install_desktop_entry};
 use tony_the_cat::launcher::{
     LaunchOptions, build_daemon_args, build_launch_plan, resolve_sibling_binary,
@@ -41,6 +42,9 @@ impl Drop for ChildGuard {
     about = "Launch Tony The Cat, a Wave-inspired developer Cockpit on Kitty"
 )]
 struct Cli {
+    #[command(subcommand)]
+    command: Option<CliSubcommand>,
+
     /// Starting working directory for the initial Workspace pane.
     #[arg(short = 'd', long)]
     directory: Option<PathBuf>,
@@ -82,8 +86,18 @@ struct Cli {
     workspaces_config: Option<PathBuf>,
 }
 
+#[derive(Debug, Subcommand)]
+enum CliSubcommand {
+    /// Send a Cockpit control command to a running `kpm-daemon`.
+    Ctl(CtlArgs),
+}
+
 fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+
+    if let Some(CliSubcommand::Ctl(args)) = cli.command {
+        return execute_ctl(&args.socket, &args.command);
+    }
 
     if cli.install_desktop {
         let target_dir = cli.desktop_dir.unwrap_or_else(default_applications_dir);

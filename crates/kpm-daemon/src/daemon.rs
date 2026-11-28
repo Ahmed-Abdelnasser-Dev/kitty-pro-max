@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Context;
 use kpm_core::{
-    CockpitOsWindow, CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, DockEdge,
-    DockSize, FolderSuggestion, HostAdapters, KittyError, KittyPort, LaunchDockRequest,
-    LaunchPaneRequest, LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot,
-    PaneState, SplitLocation, TelemetrySnapshot, Workspace, WorkspaceSnapshot, WorkspaceState,
+    CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, DockEdge, DockSize,
+    FolderSuggestion, HostAdapters, KittyError, KittyPort, LaunchDockRequest, LaunchPaneRequest,
+    LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot, PaneState, PaneTarget,
+    SplitLocation, SystemToolResolver, TelemetrySnapshot, ToolResolver, Workspace,
+    WorkspaceSnapshot, WorkspaceState,
 };
 
 use crate::folders::{
@@ -22,6 +24,8 @@ pub struct DaemonConfig {
     pub home_dir: Option<PathBuf>,
     pub default_workspace_dir: Option<PathBuf>,
     pub chrome_window_ids: Vec<u64>,
+    pub ui_bin: Option<PathBuf>,
+    pub daemon_socket: Option<PathBuf>,
 }
 
 impl Default for DaemonConfig {
@@ -33,6 +37,8 @@ impl Default for DaemonConfig {
             home_dir: home,
             default_workspace_dir: None,
             chrome_window_ids: Vec::new(),
+            ui_bin: None,
+            daemon_socket: None,
         }
     }
 }
@@ -62,7 +68,7 @@ pub fn startup_dock_requests(
     .map(|(edge, size, role)| LaunchDockRequest {
         edge,
         size,
-        skip_focus: true,
+        skip_focus: false,
         title: Some(role.to_string()),
         cwd: None,
         command: vec![
@@ -83,6 +89,7 @@ pub struct DaemonEngine<K: KittyPort> {
     kitty: K,
     store: WorkspaceConfigStore,
     config: DaemonConfig,
+    tools: Arc<dyn ToolResolver>,
     workspaces: Vec<Workspace>,
     active_workspace_id: Option<String>,
     folder_suggestions: Vec<FolderSuggestion>,
@@ -98,15 +105,27 @@ pub struct DaemonEngine<K: KittyPort> {
 impl<K: KittyPort> DaemonEngine<K> {
     /// Loads `workspaces.toml`, restores or adopts Kitty tabs, and syncs live state.
     pub fn bootstrap(kitty: K, config: DaemonConfig) -> anyhow::Result<Self> {
+        Self::bootstrap_with_tools(kitty, config, Arc::new(SystemToolResolver::new()))
+    }
+
+    /// Loads `workspaces.toml` using an explicit `ToolResolver` (for deterministic tests).
+    pub fn bootstrap_with_tools(
+        kitty: K,
+        config: DaemonConfig,
+        tools: Arc<dyn ToolResolver>,
+    ) -> anyhow::Result<Self> {
         let store = WorkspaceConfigStore::new(&config.workspaces_config_path);
         let loaded = store.load()?;
         let folder_suggestions = discover_folder_suggestions(&config.seed_roots);
         let chrome_window_ids: HashSet<u64> = config.chrome_window_ids.iter().copied().collect();
+        let ui_bin = config.ui_bin.clone();
+        let daemon_socket = config.daemon_socket.clone();
 
         let mut engine = Self {
             kitty,
             store,
             config,
+            tools,
             workspaces: loaded.workspaces,
             active_workspace_id: loaded.active_workspace_id,
             folder_suggestions,
@@ -114,8 +133,8 @@ impl<K: KittyPort> DaemonEngine<K> {
             live_pane_snapshots: HashMap::new(),
             live_stack_workspaces: HashSet::new(),
             latest_telemetry: None,
-            ui_bin: None,
-            daemon_socket: None,
+            ui_bin,
+            daemon_socket,
             revision: 1,
         };
 
@@ -152,14 +171,47 @@ impl<K: KittyPort> DaemonEngine<K> {
         Ok(window_id)
     }
 
-    /// Registers an existing Kitty chrome dock window ID so it is filtered from **Workspace** **Panes**.
-    pub fn register_chrome_window(&mut self, window_id: u64) {
-        self.chrome_window_ids.insert(window_id);
-        for ws in &mut self.workspaces {
-            ws.panes
-                .retain(|p| p.kitty_window_id != Some(window_id));
+    /// Launches the startup chrome docks (`rail`, `topbar`, `dock`) and restores focus to the active main content **Pane**.
+    pub fn launch_startup_docks(
+        &mut self,
+        ui_bin: &Path,
+        socket_path: &Path,
+        rail_width: u16,
+    ) -> anyhow::Result<()> {
+        for req in startup_dock_requests(ui_bin, socket_path, rail_width) {
+            self.launch_dock(&req)?;
         }
-        self.revision += 1;
+        self.focus_active_content_pane()?;
+        Ok(())
+    }
+
+    /// Focuses the active **Workspace**'s main content **Pane** so initial focus does not remain on a chrome dock.
+    pub fn focus_active_content_pane(&mut self) -> anyhow::Result<()> {
+        let Ok(ws_idx) = self.active_workspace_index() else {
+            return Ok(());
+        };
+        let target_wid = self.workspaces[ws_idx]
+            .panes
+            .iter()
+            .filter_map(|p| p.kitty_window_id)
+            .find(|wid| {
+                self.live_pane_snapshots
+                    .get(wid)
+                    .is_some_and(|s| s.is_active)
+            })
+            .or_else(|| {
+                self.workspaces[ws_idx]
+                    .panes
+                    .iter()
+                    .find_map(|p| p.kitty_window_id)
+            });
+
+        if let Some(wid) = target_wid {
+            ignore_not_found(self.kitty.focus_pane(wid))?;
+            self.sync_from_kitty()?;
+            self.revision += 1;
+        }
+        Ok(())
     }
 
     /// Stores an externally sampled `TelemetrySnapshot` and advances the snapshot revision.
@@ -257,22 +309,6 @@ impl<K: KittyPort> DaemonEngine<K> {
             DaemonCommand::CreateWorkspace { root_dir, name } => {
                 outcome_from_result(self.create_workspace(root_dir, name))
             }
-            DaemonCommand::RefreshFolderSuggestions => {
-                self.folder_suggestions = discover_folder_suggestions(&self.config.seed_roots);
-                self.revision += 1;
-                CommandOutcome {
-                    response: DaemonResponse::Ok,
-                    mutated: true,
-                }
-            }
-            DaemonCommand::RegisterChromeWindow { window_id } => {
-                self.register_chrome_window(window_id);
-                let _ = self.sync_from_kitty();
-                CommandOutcome {
-                    response: DaemonResponse::Ok,
-                    mutated: true,
-                }
-            }
             DaemonCommand::FocusPane { pane_id } => outcome_from_result(self.focus_pane(&pane_id)),
             DaemonCommand::RenameWorkspace { workspace_id, name } => {
                 outcome_from_result(self.rename_workspace(&workspace_id, &name))
@@ -288,24 +324,18 @@ impl<K: KittyPort> DaemonEngine<K> {
             DaemonCommand::AddPane { workspace_id, role } => {
                 outcome_from_result(self.add_pane(&workspace_id, role))
             }
-            DaemonCommand::RenamePane {
-                workspace_id,
-                pane_id,
-                title,
-            } => outcome_from_result(self.rename_pane(&workspace_id, &pane_id, &title)),
-            DaemonCommand::SwapMainPane {
-                workspace_id,
-                pane_id,
-            } => outcome_from_result(self.swap_main_pane(&workspace_id, &pane_id)),
-            DaemonCommand::ToggleMagnifyPane {
-                workspace_id,
-                pane_id,
-            } => outcome_from_result(self.toggle_magnify_pane(&workspace_id, &pane_id)),
-            DaemonCommand::ClosePane {
-                workspace_id,
-                pane_id,
-                force,
-            } => outcome_or_confirm(self.close_pane(&workspace_id, &pane_id, force)),
+            DaemonCommand::RenamePane { target, title } => {
+                outcome_from_result(self.rename_pane(&target, &title))
+            }
+            DaemonCommand::SwapMainPane { target } => {
+                outcome_from_result(self.swap_main_pane(&target))
+            }
+            DaemonCommand::ToggleMagnifyPane { target } => {
+                outcome_from_result(self.toggle_magnify_pane(&target))
+            }
+            DaemonCommand::ClosePane { target, force } => {
+                outcome_or_confirm(self.close_pane(&target, force))
+            }
             DaemonCommand::ToggleResourcesPane => outcome_from_result(self.toggle_resources_pane()),
             DaemonCommand::StartContainer { .. } | DaemonCommand::StopContainer { .. } => {
                 CommandOutcome {
@@ -486,6 +516,7 @@ impl<K: KittyPort> DaemonEngine<K> {
             });
         }
 
+        let first_cmd = self.resolve_role(&ws.panes[0].role).1;
         let first_pane = &mut ws.panes[0];
         let first_window_id = self.kitty.launch_workspace(&LaunchWorkspaceRequest {
             title: ws.name.clone(),
@@ -494,7 +525,7 @@ impl<K: KittyPort> DaemonEngine<K> {
                 .clone()
                 .or_else(|| Some(ws.root_dir.clone())),
             pane_title: Some(first_pane.title.clone()),
-            command: vec![],
+            command: first_cmd,
             env: vec![],
             keep_focus: false,
         })?;
@@ -504,14 +535,21 @@ impl<K: KittyPort> DaemonEngine<K> {
             .find_tab_id_for_window(first_window_id)?
             .context("newly launched workspace tab missing from kitty ls")?;
 
-        for pane in ws.panes.iter_mut().skip(1) {
+        let companion_bias = ws.layout.companion_bias_percent();
+        let companion_cmds: Vec<Vec<String>> = ws
+            .panes
+            .iter()
+            .skip(1)
+            .map(|pane| self.resolve_role(&pane.role).1)
+            .collect();
+        for (pane, command) in ws.panes.iter_mut().skip(1).zip(companion_cmds) {
             let win_id = self.kitty.launch_pane(&LaunchPaneRequest {
                 tab_id,
                 title: Some(pane.title.clone()),
                 cwd: pane.cwd.clone().or_else(|| Some(ws.root_dir.clone())),
                 location: SplitLocation::VSplit,
-                bias_percent: ws.layout.primary_bias_percent(),
-                command: vec![],
+                bias_percent: companion_bias,
+                command,
                 env: vec![],
                 keep_focus: false,
             })?;
@@ -654,12 +692,8 @@ impl<K: KittyPort> DaemonEngine<K> {
 
     fn add_pane(&mut self, workspace_id: &str, role: PaneRole) -> anyhow::Result<()> {
         let ws_idx = self.find_workspace_index(workspace_id)?;
-        let (title, command) = if role == PaneRole::Resources {
-            ("Resources".to_string(), self.resources_command())
-        } else {
-            role_defaults(&role)
-        };
-        let bias = self.workspaces[ws_idx].layout.primary_bias_percent();
+        let (title, command) = self.resolve_role(&role);
+        let bias = self.workspaces[ws_idx].layout.companion_bias_percent();
         self.launch_pane_in_workspace(ws_idx, title, role, SplitLocation::VSplit, bias, command)
     }
 
@@ -680,7 +714,8 @@ impl<K: KittyPort> DaemonEngine<K> {
                     .get(&wid)
                     .is_some_and(|s| s.is_focused);
                 if is_focused {
-                    let _ = self.close_pane(&ws_id, &existing.id, true)?;
+                    let target = PaneTarget::new(&ws_id, &existing.id);
+                    let _ = self.close_pane(&target, true)?;
                     return Ok(());
                 }
                 return self.focus_pane(&existing.id);
@@ -792,17 +827,13 @@ impl<K: KittyPort> DaemonEngine<K> {
         Ok(())
     }
 
-    fn rename_pane(
-        &mut self,
-        workspace_id: &str,
-        pane_id: &str,
-        title: &str,
-    ) -> anyhow::Result<()> {
+    fn rename_pane(&mut self, target: &PaneTarget, title: &str) -> anyhow::Result<()> {
         let trimmed = title.trim();
         if trimmed.is_empty() {
             anyhow::bail!("pane title cannot be empty");
         }
-        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+        let (ws_idx, pane_idx) =
+            self.find_pane_indices(Some(&target.workspace_id), &target.pane_id)?;
         if let Some(wid) = self.workspaces[ws_idx].panes[pane_idx].kitty_window_id {
             ignore_not_found(self.kitty.rename_pane(wid, trimmed))?;
         }
@@ -813,8 +844,9 @@ impl<K: KittyPort> DaemonEngine<K> {
         Ok(())
     }
 
-    fn swap_main_pane(&mut self, workspace_id: &str, pane_id: &str) -> anyhow::Result<()> {
-        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+    fn swap_main_pane(&mut self, target: &PaneTarget) -> anyhow::Result<()> {
+        let (ws_idx, pane_idx) =
+            self.find_pane_indices(Some(&target.workspace_id), &target.pane_id)?;
         let wid = self.workspaces[ws_idx].panes[pane_idx]
             .kitty_window_id
             .context("pane has no live kitty window")?;
@@ -822,23 +854,24 @@ impl<K: KittyPort> DaemonEngine<K> {
 
         let pane = self.workspaces[ws_idx].panes.remove(pane_idx);
         self.workspaces[ws_idx].panes.insert(0, pane);
-        self.active_workspace_id = Some(workspace_id.to_string());
+        self.active_workspace_id = Some(target.workspace_id.clone());
         self.persist()?;
         self.sync_from_kitty()?;
         self.revision += 1;
         Ok(())
     }
 
-    fn toggle_magnify_pane(&mut self, workspace_id: &str, pane_id: &str) -> anyhow::Result<()> {
-        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+    fn toggle_magnify_pane(&mut self, target: &PaneTarget) -> anyhow::Result<()> {
+        let (ws_idx, pane_idx) =
+            self.find_pane_indices(Some(&target.workspace_id), &target.pane_id)?;
         let wid = self.workspaces[ws_idx].panes[pane_idx]
             .kitty_window_id
             .context("pane has no live kitty window")?;
-        if !self.live_stack_workspaces.contains(workspace_id) {
+        if !self.live_stack_workspaces.contains(&target.workspace_id) {
             self.kitty.focus_pane(wid)?;
         }
         self.kitty.toggle_stack(wid)?;
-        self.active_workspace_id = Some(workspace_id.to_string());
+        self.active_workspace_id = Some(target.workspace_id.clone());
         self.sync_from_kitty()?;
         self.revision += 1;
         Ok(())
@@ -901,15 +934,11 @@ impl<K: KittyPort> DaemonEngine<K> {
         })
     }
 
-    fn close_pane(
-        &mut self,
-        workspace_id: &str,
-        pane_id: &str,
-        force: bool,
-    ) -> anyhow::Result<CommandOutcome> {
+    fn close_pane(&mut self, target: &PaneTarget, force: bool) -> anyhow::Result<CommandOutcome> {
         if !force {
             self.sync_from_kitty()?;
-            let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+            let (ws_idx, pane_idx) =
+                self.find_pane_indices(Some(&target.workspace_id), &target.pane_id)?;
             let pane = &self.workspaces[ws_idx].panes[pane_idx];
             let has_active_child = pane.kitty_window_id.is_some_and(|wid| {
                 self.live_pane_snapshots
@@ -920,8 +949,8 @@ impl<K: KittyPort> DaemonEngine<K> {
                 return Ok(CommandOutcome {
                     response: DaemonResponse::ConfirmRequired {
                         target: ConfirmTarget::Pane {
-                            workspace_id: workspace_id.to_string(),
-                            pane_id: pane_id.to_string(),
+                            workspace_id: target.workspace_id.clone(),
+                            pane_id: target.pane_id.clone(),
                         },
                         reason: format!("Pane '{}' has an active running process", pane.title),
                     },
@@ -930,14 +959,15 @@ impl<K: KittyPort> DaemonEngine<K> {
             }
         }
 
-        let (ws_idx, pane_idx) = self.find_pane_indices(Some(workspace_id), pane_id)?;
+        let (ws_idx, pane_idx) =
+            self.find_pane_indices(Some(&target.workspace_id), &target.pane_id)?;
         let removed = self.workspaces[ws_idx].panes.remove(pane_idx);
         if let Some(wid) = removed.kitty_window_id {
             ignore_not_found(self.kitty.close_pane(wid))?;
         }
         if self.workspaces[ws_idx].panes.is_empty() {
             self.workspaces[ws_idx].kitty_tab_id = None;
-            self.live_stack_workspaces.remove(workspace_id);
+            self.live_stack_workspaces.remove(&target.workspace_id);
         }
 
         self.persist()?;
@@ -1030,7 +1060,7 @@ impl<K: KittyPort> DaemonEngine<K> {
         let os_windows = self.kitty.ls().context("querying kitty ls")?;
         let tabs_by_id: HashMap<u64, WorkspaceSnapshot> = os_windows
             .into_iter()
-            .flat_map(CockpitOsWindow::into_tabs)
+            .flat_map(|osw| osw.workspaces)
             .map(|tab| (tab.id, tab))
             .collect();
 
@@ -1145,15 +1175,42 @@ impl<K: KittyPort> DaemonEngine<K> {
     fn next_pane_id_with_existing(&self, extra_panes: &[Pane]) -> String {
         next_pane_id_from_workspaces(&self.workspaces, extra_panes)
     }
-}
 
-trait IntoTabsExt {
-    fn into_tabs(self) -> Vec<WorkspaceSnapshot>;
-}
+    fn resolve_role(&self, role: &PaneRole) -> (String, Vec<String>) {
+        match role {
+            PaneRole::Shell => ("Shell".into(), Vec::new()),
+            PaneRole::Claude => ("Claude".into(), self.resolve_binary_or_fallback(&["claude"])),
+            PaneRole::Gemini => ("Gemini".into(), self.resolve_binary_or_fallback(&["gemini"])),
+            PaneRole::Codex => ("Codex".into(), self.resolve_binary_or_fallback(&["codex"])),
+            PaneRole::Browser => (
+                "Browser".into(),
+                self.resolve_env_or_fallback("BROWSER", &["kb"]),
+            ),
+            PaneRole::Editor => (
+                "Editor".into(),
+                self.resolve_env_or_fallback("EDITOR", &["micro", "hx", "nvim", "vim", "nano"]),
+            ),
+            PaneRole::Resources => ("Resources".into(), self.resources_command()),
+            PaneRole::Chrome => ("Chrome".into(), Vec::new()),
+            PaneRole::Custom(name) => (name.clone(), Vec::new()),
+        }
+    }
 
-impl IntoTabsExt for CockpitOsWindow {
-    fn into_tabs(self) -> Vec<WorkspaceSnapshot> {
-        self.workspaces
+    fn resolve_binary_or_fallback(&self, candidates: &[&str]) -> Vec<String> {
+        if let Some(path) = self.tools.resolve_binary(candidates) {
+            vec![path.display().to_string()]
+        } else {
+            candidates
+                .first()
+                .map(|c| vec![(*c).to_string()])
+                .unwrap_or_default()
+        }
+    }
+
+    fn resolve_env_or_fallback(&self, env_var: &str, candidates: &[&str]) -> Vec<String> {
+        self.tools
+            .resolve_env_command(env_var, candidates)
+            .unwrap_or_else(|| self.resolve_binary_or_fallback(candidates))
     }
 }
 
@@ -1180,20 +1237,6 @@ fn ignore_not_found(res: Result<(), KittyError>) -> Result<(), KittyError> {
     match res {
         Ok(()) | Err(KittyError::NotFound { .. }) => Ok(()),
         Err(err) => Err(err),
-    }
-}
-
-fn role_defaults(role: &PaneRole) -> (String, Vec<String>) {
-    match role {
-        PaneRole::Shell => ("Shell".into(), Vec::new()),
-        PaneRole::Claude => ("Claude".into(), vec!["claude".into()]),
-        PaneRole::Gemini => ("Gemini".into(), vec!["gemini".into()]),
-        PaneRole::Codex => ("Codex".into(), vec!["codex".into()]),
-        PaneRole::Browser => ("Browser".into(), Vec::new()),
-        PaneRole::Editor => ("Editor".into(), Vec::new()),
-        PaneRole::Resources => ("Resources".into(), Vec::new()),
-        PaneRole::Chrome => ("Chrome".into(), Vec::new()),
-        PaneRole::Custom(name) => (name.clone(), Vec::new()),
     }
 }
 

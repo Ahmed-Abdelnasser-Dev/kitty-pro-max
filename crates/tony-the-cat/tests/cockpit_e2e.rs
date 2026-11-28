@@ -162,20 +162,18 @@ async fn milestone_1_cockpit_end_to_end_with_real_kitty_daemon_and_telemetry() {
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(alpha_dir.clone()),
             chrome_window_ids: vec![],
+            ui_bin: Some(fake_ui),
+            daemon_socket: Some(plan.session.daemon_socket_path.clone()),
         },
     )
     .expect("bootstrap daemon engine");
-    engine.set_ui_launch(
-        Some(fake_ui),
-        Some(plan.session.daemon_socket_path.clone()),
-    );
 
-    // Launch a real Kitty os-window-dock and confirm it stays excluded from workspace panes.
+    // Launch a real Kitty os-window-dock (with skip_focus: false) and refocus the main content pane.
     let dock_wid = engine
         .launch_dock(&LaunchDockRequest {
             edge: DockEdge::Bottom,
             size: DockSize::Cells(1),
-            skip_focus: true,
+            skip_focus: false,
             title: Some("dock".into()),
             cwd: None,
             command: vec!["sh".into(), "-c".into(), "sleep 30".into()],
@@ -183,6 +181,9 @@ async fn milestone_1_cockpit_end_to_end_with_real_kitty_daemon_and_telemetry() {
         })
         .expect("launch real kitty os-window-dock");
     assert!(dock_wid > 0);
+    engine
+        .focus_active_content_pane()
+        .expect("refocus main content pane");
 
     let adapters = Arc::new(LinuxHostAdapters::new());
     engine.poll_telemetry(adapters.as_ref());
@@ -212,6 +213,10 @@ async fn milestone_1_cockpit_end_to_end_with_real_kitty_daemon_and_telemetry() {
     assert_eq!(initial.workspaces.len(), 1);
     assert_eq!(initial.workspaces[0].name, "alpha");
     assert_eq!(initial.workspaces[0].panes.len(), 1);
+    assert!(
+        initial.workspaces[0].panes[0].is_focused,
+        "main content pane must remain focused after dock launch"
+    );
     assert!(
         initial.workspaces[0]
             .panes

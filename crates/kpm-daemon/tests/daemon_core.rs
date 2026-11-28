@@ -1,9 +1,11 @@
 use std::fs;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use kpm_core::{
     CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, DockEdge, DockSize,
-    FakeKittyPort, KittyPort, LaunchDockRequest, LayoutPreset, Pane, PaneRole, Workspace,
+    FakeKittyPort, FakeToolResolver, KittyPort, LaunchDockRequest, LayoutPreset, Pane, PaneRole,
+    PaneTarget, Workspace,
 };
 use kpm_daemon::daemon::{DaemonConfig, DaemonEngine, startup_dock_requests};
 use kpm_daemon::persistence::WorkspaceConfigStore;
@@ -85,6 +87,7 @@ fn restores_saved_workspaces_in_their_root_dirs_and_filters_chrome_docks() {
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(temp.path().to_path_buf()),
             chrome_window_ids: vec![dock_id],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");
@@ -144,6 +147,7 @@ fn switches_and_creates_workspaces_with_basename_default_and_persists() {
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(portfolio_dir.clone()),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap default workspace");
@@ -221,8 +225,14 @@ fn manages_panes_focus_add_rename_folder_swap_main_and_magnify_with_persistence(
     fs::create_dir_all(&alpha_dir).expect("create alpha");
     fs::create_dir_all(&new_alpha_dir).expect("create alpha-v2");
 
+    let tools = Arc::new(
+        FakeToolResolver::new()
+            .with_binary("claude", "/fake/bin/claude")
+            .with_binary("gemini", "/fake/bin/gemini")
+            .with_binary("codex", "/fake/bin/codex"),
+    );
     let fake_kitty = FakeKittyPort::with_initial_workspace("alpha", &alpha_dir);
-    let mut engine = DaemonEngine::bootstrap(
+    let mut engine = DaemonEngine::bootstrap_with_tools(
         fake_kitty,
         DaemonConfig {
             workspaces_config_path: config_path.clone(),
@@ -230,13 +240,18 @@ fn manages_panes_focus_add_rename_folder_swap_main_and_magnify_with_persistence(
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(alpha_dir.clone()),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
+        tools,
     )
     .expect("bootstrap daemon");
 
     let snap0 = engine.snapshot();
     let ws_id = snap0.workspaces[0].id.clone();
     let shell_pane_id = snap0.workspaces[0].panes[0].id.clone();
+    let shell_win_id = snap0.workspaces[0].panes[0]
+        .kitty_window_id
+        .expect("shell kitty window id");
 
     // Add Claude, Gemini, Codex, and another Shell pane in workspace root_dir.
     for role in [
@@ -262,14 +277,18 @@ fn manages_panes_focus_add_rename_folder_swap_main_and_magnify_with_persistence(
     let claude_pane_id = claude_pane.id.clone();
     let claude_win_id = claude_pane.kitty_window_id.expect("claude kitty window id");
 
-    // Verify Kitty received launch_pane in workspace root_dir with role command.
+    // Verify 70/30 bias on companion spawn: primary Shell keeps 70% and companion Claude gets 30%.
+    assert_eq!(engine.kitty().split_bias_for(shell_win_id), Some(70));
+    assert_eq!(engine.kitty().split_bias_for(claude_win_id), Some(30));
+
+    // Verify Kitty received launch_pane in workspace root_dir with resolved role command.
     let ls1 = engine.kitty().ls().expect("ls");
     let kitty_claude = ls1[0].workspaces[0]
         .panes
         .iter()
         .find(|p| p.id == claude_win_id)
         .expect("kitty claude pane");
-    assert_eq!(kitty_claude.cmdline, vec!["claude"]);
+    assert_eq!(kitty_claude.cmdline, vec!["/fake/bin/claude"]);
     assert_eq!(kitty_claude.cwd.as_deref(), Some(alpha_dir.as_path()));
 
     // Focus back to the original Shell pane.
@@ -295,16 +314,14 @@ fn manages_panes_focus_add_rename_folder_swap_main_and_magnify_with_persistence(
 
     // Rename the Claude pane and verify sync_from_kitty preserves title + role.
     let out = engine.handle_command(DaemonCommand::RenamePane {
-        workspace_id: ws_id.clone(),
-        pane_id: claude_pane_id.clone(),
+        target: PaneTarget::new(&ws_id, &claude_pane_id),
         title: "Claude Architect".into(),
     });
     assert_eq!(out.response, DaemonResponse::Ok);
 
     // Swap Claude pane to main slot (index 0).
     let out = engine.handle_command(DaemonCommand::SwapMainPane {
-        workspace_id: ws_id.clone(),
-        pane_id: claude_pane_id.clone(),
+        target: PaneTarget::new(&ws_id, &claude_pane_id),
     });
     assert_eq!(out.response, DaemonResponse::Ok);
 
@@ -318,15 +335,13 @@ fn manages_panes_focus_add_rename_folder_swap_main_and_magnify_with_persistence(
 
     // Magnify -> LayoutPreset::Focus, then toggle again -> restores Split70_30.
     let out = engine.handle_command(DaemonCommand::ToggleMagnifyPane {
-        workspace_id: ws_id.clone(),
-        pane_id: claude_pane_id.clone(),
+        target: PaneTarget::new(&ws_id, &claude_pane_id),
     });
     assert_eq!(out.response, DaemonResponse::Ok);
     assert_eq!(engine.snapshot().workspaces[0].layout, LayoutPreset::Focus);
 
     let out = engine.handle_command(DaemonCommand::ToggleMagnifyPane {
-        workspace_id: ws_id,
-        pane_id: claude_pane_id,
+        target: PaneTarget::new(&ws_id, &claude_pane_id),
     });
     assert_eq!(out.response, DaemonResponse::Ok);
     assert_eq!(
@@ -363,6 +378,7 @@ fn close_pane_and_remove_workspace_require_confirmation_only_for_active_child_pr
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(alpha_dir),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");
@@ -400,8 +416,7 @@ fn close_pane_and_remove_workspace_require_confirmation_only_for_active_child_pr
 
     // 1. Closing active pane with force=false returns ConfirmRequired and leaves pane open.
     let close_blocked = engine.handle_command(DaemonCommand::ClosePane {
-        workspace_id: "ws-1".into(),
-        pane_id: ws1_pane2_id.clone(),
+        target: PaneTarget::new("ws-1", &ws1_pane2_id),
         force: false,
     });
     assert!(!close_blocked.mutated);
@@ -436,8 +451,7 @@ fn close_pane_and_remove_workspace_require_confirmation_only_for_active_child_pr
 
     // 3. Closing active pane with force=true closes it immediately.
     let close_forced = engine.handle_command(DaemonCommand::ClosePane {
-        workspace_id: "ws-1".into(),
-        pane_id: ws1_pane2_id,
+        target: PaneTarget::new("ws-1", &ws1_pane2_id),
         force: true,
     });
     assert!(close_forced.mutated);
@@ -460,8 +474,7 @@ fn close_pane_and_remove_workspace_require_confirmation_only_for_active_child_pr
     // 5. Idle pane in beta closes immediately with force=false and clears kitty_tab_id while keeping workspace entry.
     let beta_pane_id = final_snap.workspaces[0].panes[0].id.clone();
     let close_idle = engine.handle_command(DaemonCommand::ClosePane {
-        workspace_id: "ws-2".into(),
-        pane_id: beta_pane_id,
+        target: PaneTarget::new("ws-2", &beta_pane_id),
         force: false,
     });
     assert!(close_idle.mutated);
@@ -491,6 +504,7 @@ fn toggle_resources_pane_opens_focuses_and_closes_resources_pane_in_active_works
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(alpha_dir),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");
@@ -573,6 +587,7 @@ fn quick_action_focuses_existing_ai_pane_or_spawns_new_when_forced_or_shell() {
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(project_dir.clone()),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");
@@ -701,6 +716,7 @@ fn set_layout_preset_applies_kitty_layout_and_bias_and_persists_preset() {
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(project_dir),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");
@@ -770,7 +786,7 @@ fn set_layout_preset_applies_kitty_layout_and_bias_and_persists_preset() {
 }
 
 #[test]
-fn startup_dock_requests_include_rail_topbar_and_bottom_dock() {
+fn startup_dock_requests_allow_focus_and_startup_refocuses_main_content_pane() {
     let ui_bin = PathBuf::from("/usr/local/bin/kpm-ui");
     let socket = PathBuf::from("/tmp/kpm-daemon.sock");
     let requests = startup_dock_requests(&ui_bin, &socket, 28);
@@ -782,7 +798,7 @@ fn startup_dock_requests_include_rail_topbar_and_bottom_dock() {
             LaunchDockRequest {
                 edge: DockEdge::Left,
                 size: DockSize::Cells(28),
-                skip_focus: true,
+                skip_focus: false,
                 title: Some("rail".into()),
                 cwd: None,
                 command: vec![
@@ -797,7 +813,7 @@ fn startup_dock_requests_include_rail_topbar_and_bottom_dock() {
             LaunchDockRequest {
                 edge: DockEdge::Top,
                 size: DockSize::Cells(1),
-                skip_focus: true,
+                skip_focus: false,
                 title: Some("topbar".into()),
                 cwd: None,
                 command: vec![
@@ -812,7 +828,7 @@ fn startup_dock_requests_include_rail_topbar_and_bottom_dock() {
             LaunchDockRequest {
                 edge: DockEdge::Bottom,
                 size: DockSize::Cells(1),
-                skip_focus: true,
+                skip_focus: false,
                 title: Some("dock".into()),
                 cwd: None,
                 command: vec![
@@ -824,6 +840,167 @@ fn startup_dock_requests_include_rail_topbar_and_bottom_dock() {
                 ],
                 env: vec![],
             },
+        ]
+    );
+
+    let temp = TempDir::new().expect("tempdir");
+    let dir = temp.path().join("project");
+    fs::create_dir_all(&dir).expect("mkdir");
+    let fake_kitty = FakeKittyPort::with_initial_workspace("project", &dir);
+    let mut engine = DaemonEngine::bootstrap(
+        fake_kitty,
+        DaemonConfig {
+            workspaces_config_path: temp.path().join("workspaces.toml"),
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(dir),
+            chrome_window_ids: vec![],
+            ..DaemonConfig::default()
+        },
+    )
+    .expect("bootstrap");
+
+    engine
+        .launch_startup_docks(&ui_bin, &socket, 26)
+        .expect("launch startup docks");
+
+    let snap = engine.snapshot();
+    assert_eq!(snap.workspaces[0].panes.len(), 1);
+    assert!(
+        snap.workspaces[0].panes[0].is_focused,
+        "main content pane must regain focus after launching docks"
+    );
+
+    let ls = engine.kitty().ls().expect("ls");
+    let docks: Vec<_> = ls[0].workspaces[0]
+        .panes
+        .iter()
+        .filter(|p| matches!(p.title.as_str(), "rail" | "topbar" | "dock"))
+        .collect();
+    assert_eq!(docks.len(), 3);
+    assert!(docks.iter().all(|d| !d.is_focused));
+}
+
+#[test]
+fn restores_saved_non_shell_panes_with_resolved_commands_and_primary_70_bias() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let proj_dir = temp.path().join("my-app");
+    fs::create_dir_all(&proj_dir).expect("mkdir my-app");
+
+    WorkspaceConfigStore::new(&config_path)
+        .save(
+            &[Workspace {
+                id: "ws-1".into(),
+                name: "my-app".into(),
+                root_dir: proj_dir.clone(),
+                kitty_tab_id: None,
+                layout: LayoutPreset::Split70_30,
+                panes: vec![
+                    Pane {
+                        id: "pane-1".into(),
+                        title: "Shell".into(),
+                        role: PaneRole::Shell,
+                        kitty_window_id: None,
+                        cwd: Some(proj_dir.clone()),
+                    },
+                    Pane {
+                        id: "pane-2".into(),
+                        title: "Claude".into(),
+                        role: PaneRole::Claude,
+                        kitty_window_id: None,
+                        cwd: Some(proj_dir.clone()),
+                    },
+                    Pane {
+                        id: "pane-3".into(),
+                        title: "Gemini".into(),
+                        role: PaneRole::Gemini,
+                        kitty_window_id: None,
+                        cwd: Some(proj_dir.clone()),
+                    },
+                    Pane {
+                        id: "pane-4".into(),
+                        title: "Codex".into(),
+                        role: PaneRole::Codex,
+                        kitty_window_id: None,
+                        cwd: Some(proj_dir.clone()),
+                    },
+                    Pane {
+                        id: "pane-5".into(),
+                        title: "Browser".into(),
+                        role: PaneRole::Browser,
+                        kitty_window_id: None,
+                        cwd: Some(proj_dir.clone()),
+                    },
+                    Pane {
+                        id: "pane-6".into(),
+                        title: "Editor".into(),
+                        role: PaneRole::Editor,
+                        kitty_window_id: None,
+                        cwd: Some(proj_dir.clone()),
+                    },
+                    Pane {
+                        id: "pane-7".into(),
+                        title: "Resources".into(),
+                        role: PaneRole::Resources,
+                        kitty_window_id: None,
+                        cwd: Some(proj_dir.clone()),
+                    },
+                ],
+            }],
+            Some("ws-1"),
+        )
+        .expect("seed saved workspace");
+
+    let tools = Arc::new(
+        FakeToolResolver::new()
+            .with_binary("claude", "/opt/ai/claude")
+            .with_binary("gemini", "/opt/ai/gemini")
+            .with_binary("codex", "/opt/ai/codex")
+            .with_binary("kb", "/opt/bin/kb")
+            .with_binary("micro", "/usr/bin/micro")
+            .with_binary("nvim", "/usr/bin/nvim")
+            .with_env("EDITOR", "nvim"),
+    );
+
+    let engine = DaemonEngine::bootstrap_with_tools(
+        FakeKittyPort::with_initial_workspace("startup", temp.path()),
+        DaemonConfig {
+            workspaces_config_path: config_path,
+            seed_roots: vec![],
+            home_dir: Some(temp.path().to_path_buf()),
+            default_workspace_dir: Some(proj_dir.clone()),
+            chrome_window_ids: vec![],
+            ui_bin: Some(PathBuf::from("/usr/local/bin/kpm-ui")),
+            daemon_socket: Some(PathBuf::from("/tmp/kpm-daemon.sock")),
+        },
+        tools,
+    )
+    .expect("bootstrap restore");
+
+    let ls = engine.kitty().ls().expect("ls");
+    let panes = &ls[0].workspaces[0].panes;
+    assert_eq!(panes.len(), 7);
+
+    // Primary pane received 70% bias, first companion received 30%.
+    assert_eq!(engine.kitty().split_bias_for(panes[0].id), Some(70));
+    assert_eq!(engine.kitty().split_bias_for(panes[1].id), Some(30));
+
+    // Each non-Shell role restored with its resolved command instead of default shell.
+    assert_eq!(panes[0].cmdline, vec!["zsh"]);
+    assert_eq!(panes[1].cmdline, vec!["/opt/ai/claude"]);
+    assert_eq!(panes[2].cmdline, vec!["/opt/ai/gemini"]);
+    assert_eq!(panes[3].cmdline, vec!["/opt/ai/codex"]);
+    assert_eq!(panes[4].cmdline, vec!["/opt/bin/kb"]);
+    assert_eq!(panes[5].cmdline, vec!["/usr/bin/nvim"]);
+    assert_eq!(
+        panes[6].cmdline,
+        vec![
+            "/usr/local/bin/kpm-ui",
+            "--role",
+            "resources",
+            "--socket",
+            "/tmp/kpm-daemon.sock",
         ]
     );
 }

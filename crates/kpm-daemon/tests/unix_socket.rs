@@ -41,6 +41,7 @@ async fn unix_socket_server_serves_snapshots_commands_and_broadcasts_updates() {
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(project_a.clone()),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");

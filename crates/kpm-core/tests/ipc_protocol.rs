@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use kpm_core::{
     CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, FolderSuggestion, LayoutPreset,
-    PaneRole, PaneState, WorkspaceState,
+    PaneRole, PaneState, PaneTarget, WorkspaceState,
 };
 
 #[test]
@@ -21,8 +21,6 @@ fn ipc_commands_and_snapshot_round_trip_as_ndjson() {
             root_dir: PathBuf::from("/home/user/Projects/Fake MC Studio"),
             name: Some("Studio".into()),
         },
-        DaemonCommand::RefreshFolderSuggestions,
-        DaemonCommand::RegisterChromeWindow { window_id: 99 },
         DaemonCommand::FocusPane {
             pane_id: "pane-3".into(),
         },
@@ -43,21 +41,17 @@ fn ipc_commands_and_snapshot_round_trip_as_ndjson() {
             role: PaneRole::Claude,
         },
         DaemonCommand::RenamePane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-1".into(),
+            target: PaneTarget::new("ws-1", "pane-1"),
             title: "API Logs".into(),
         },
         DaemonCommand::SwapMainPane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
         },
         DaemonCommand::ToggleMagnifyPane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
         },
         DaemonCommand::ClosePane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
             force: true,
         },
         DaemonCommand::ToggleResourcesPane,

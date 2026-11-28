@@ -5,7 +5,7 @@ use std::time::Duration;
 use clap::Parser;
 use kpm_core::{KittyCliPort, SystemProcessRunner};
 use kpm_daemon::adapters::LinuxHostAdapters;
-use kpm_daemon::daemon::{DaemonConfig, DaemonEngine, startup_dock_requests};
+use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
 use kpm_daemon::folders::default_seed_roots;
 use kpm_daemon::persistence::default_workspaces_config_path;
 use kpm_daemon::server::DaemonServer;
@@ -72,18 +72,17 @@ async fn main() -> anyhow::Result<()> {
         home_dir,
         default_workspace_dir: cli.default_dir,
         chrome_window_ids: cli.chrome_window_ids,
+        ui_bin: cli.ui_bin.clone(),
+        daemon_socket: Some(cli.socket.clone()),
     };
 
     let kitty = KittyCliPort::with_runner(&cli.kitty_socket, cli.kitty_bin, SystemProcessRunner);
     let mut engine = DaemonEngine::bootstrap(kitty, config)?;
-    engine.set_ui_launch(cli.ui_bin.clone(), Some(cli.socket.clone()));
     let adapters = Arc::new(LinuxHostAdapters::new());
     engine.poll_telemetry(adapters.as_ref());
 
     if let Some(ui_bin) = cli.ui_bin {
-        for req in startup_dock_requests(&ui_bin, &cli.socket, cli.rail_width) {
-            engine.launch_dock(&req)?;
-        }
+        engine.launch_startup_docks(&ui_bin, &cli.socket, cli.rail_width)?;
     }
 
     let interval = Duration::from_millis(cli.telemetry_interval_ms.max(100));

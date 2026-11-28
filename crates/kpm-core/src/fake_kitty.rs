@@ -124,6 +124,9 @@ impl FakeKittyPort {
                 pane.is_focused = false;
             }
         }
+        for dock in &mut state.docks {
+            dock.is_focused = false;
+        }
     }
 
     fn activate_workspace(state: &mut FakeState, tab_id: u64) -> Result<(), KittyError> {
@@ -264,8 +267,21 @@ impl KittyPort for FakeKittyPort {
             at_prompt: true,
             in_alternate_screen: false,
         };
+        let primary_id = state.workspaces[ws_idx].panes.first().map(|p| p.id);
+        let existing_count = state.workspaces[ws_idx].panes.len();
         state.workspaces[ws_idx].panes.push(pane);
         if let Some(bias) = req.bias_percent {
+            if !(10..=90).contains(&bias) {
+                return Err(KittyError::InvalidArgument(format!(
+                    "pane launch bias must be in 10..=90, got {bias}"
+                )));
+            }
+            // Kitty's `launch --bias=N` grants N% to the newly launched companion pane and 100-N% to its sibling.
+            if existing_count == 1
+                && let Some(pid) = primary_id
+            {
+                state.split_biases.insert(pid, 100 - bias);
+            }
             state.split_biases.insert(window_id, bias);
         }
 
@@ -275,6 +291,9 @@ impl KittyPort for FakeKittyPort {
     fn launch_dock(&self, req: &LaunchDockRequest) -> Result<u64, KittyError> {
         let mut state = self.state.lock().expect("fake kitty mutex");
         let window_id = Self::alloc_id(&mut state);
+        if !req.skip_focus {
+            Self::clear_focus(&mut state);
+        }
         let title = req
             .title
             .clone()

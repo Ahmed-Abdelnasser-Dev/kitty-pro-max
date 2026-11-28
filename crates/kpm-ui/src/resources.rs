@@ -9,8 +9,11 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
+use crate::layout_util::{
+    clip_spans_to_width, pad_or_truncate, rect_contains, scroll_window, truncate_hard,
+};
 use crate::theme::Theme;
 
 /// High-level outcome produced by handling a terminal input event in the Resources detail **Pane**.
@@ -338,7 +341,7 @@ impl ResourcesApp {
             None => "Resources".to_string(),
         };
 
-        let text = truncate_to_width(&summary, max_w);
+        let text = truncate_hard(&summary, max_w);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(text, self.theme.header_style())))
                 .style(self.theme.surface_style()),
@@ -364,7 +367,7 @@ impl ResourcesApp {
             ("q/Esc:Close".to_string(), self.theme.muted_style())
         };
 
-        let clipped = truncate_to_width(&text, max_w);
+        let clipped = truncate_hard(&text, max_w);
         frame.render_widget(
             Paragraph::new(Line::from(Span::styled(clipped, style)))
                 .style(self.theme.surface_style()),
@@ -399,7 +402,7 @@ impl ResourcesApp {
             .selected_process_pid
             .and_then(|pid| procs.iter().position(|p| p.pid == pid))
             .unwrap_or(0);
-        let start = scroll_offset(selected_idx, visible_rows, procs.len());
+        let (start, _) = scroll_window(selected_idx, procs.len(), visible_rows);
         let width = inner.width as usize;
 
         for (row_idx, proc_info) in procs.iter().skip(start).take(visible_rows).enumerate() {
@@ -486,7 +489,7 @@ impl ResourcesApp {
             .as_deref()
             .and_then(|name| containers.iter().position(|c| c.name == name))
             .unwrap_or(0);
-        let start = scroll_offset(selected_idx, visible_rows, containers.len());
+        let (start, _) = scroll_window(selected_idx, containers.len(), visible_rows);
         let width = inner.width as usize;
 
         for (row_idx, container) in containers.iter().skip(start).take(visible_rows).enumerate() {
@@ -495,7 +498,7 @@ impl ResourcesApp {
             self.container_row_hitboxes
                 .push((row_rect, container.name.clone()));
 
-            let is_running = container.state.eq_ignore_ascii_case("running");
+            let is_running = container.state.is_running();
             let is_selected = is_focused
                 && self.selected_container_name.as_deref() == Some(container.name.as_str());
 
@@ -524,7 +527,7 @@ impl ResourcesApp {
 
             let name_and_state_budget = width.saturating_sub(prefix_w + btn_w + 1);
             let combined = format!("{}{}", container.name, state_text);
-            let body_text = truncate_to_width(&combined, name_and_state_budget);
+            let body_text = truncate_hard(&combined, name_and_state_budget);
             let body_w = body_text.width();
             let gap = width.saturating_sub(prefix_w + body_w + btn_w);
 
@@ -576,7 +579,7 @@ impl ResourcesApp {
 }
 
 fn container_toggle_command(container: &ContainerSummary) -> DaemonCommand {
-    if container.state.eq_ignore_ascii_case("running") {
+    if container.state.is_running() {
         DaemonCommand::StopContainer {
             container: container.name.clone(),
         }
@@ -606,7 +609,7 @@ fn panel_block<'a>(title: &'a str, focused: bool, theme: Theme) -> Block<'a> {
 }
 
 fn render_placeholder(frame: &mut Frame<'_>, area: Rect, msg: &str, theme: Theme) {
-    let text = truncate_to_width(msg, area.width as usize);
+    let text = truncate_hard(msg, area.width as usize);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(text, theme.muted_style())))
             .style(theme.surface_style()),
@@ -622,17 +625,6 @@ fn step_index(cur: usize, delta: isize, len: usize) -> usize {
     next as usize
 }
 
-fn scroll_offset(selected: usize, visible: usize, total: usize) -> usize {
-    if visible == 0 || total <= visible {
-        return 0;
-    }
-    if selected < visible {
-        0
-    } else {
-        (selected + 1 - visible).min(total.saturating_sub(visible))
-    }
-}
-
 fn format_rss(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = 1024.0 * 1024.0;
@@ -646,58 +638,4 @@ fn format_rss(bytes: u64) -> String {
     } else {
         format!("{:.1}G", b / GIB)
     }
-}
-
-fn rect_contains(rect: Rect, x: u16, y: u16) -> bool {
-    x >= rect.x
-        && x < rect.x.saturating_add(rect.width)
-        && y >= rect.y
-        && y < rect.y.saturating_add(rect.height)
-}
-
-fn truncate_to_width(s: &str, max_width: usize) -> String {
-    let mut out = String::new();
-    let mut used = 0usize;
-    for ch in s.chars() {
-        let w = ch.width().unwrap_or(0);
-        if used + w > max_width {
-            break;
-        }
-        used += w;
-        out.push(ch);
-    }
-    out
-}
-
-fn pad_or_truncate(s: &str, width: usize) -> String {
-    let truncated = truncate_to_width(s, width);
-    let pad = width.saturating_sub(truncated.width());
-    if pad > 0 {
-        format!("{truncated}{}", " ".repeat(pad))
-    } else {
-        truncated
-    }
-}
-
-fn clip_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
-    let mut remaining = max_width;
-    let mut out = Vec::new();
-    for span in spans {
-        if remaining == 0 {
-            break;
-        }
-        let mut kept = String::new();
-        for ch in span.content.chars() {
-            let w = ch.width().unwrap_or(0);
-            if w > remaining {
-                break;
-            }
-            remaining -= w;
-            kept.push(ch);
-        }
-        if !kept.is_empty() {
-            out.push(Span::styled(kept, span.style));
-        }
-    }
-    out
 }

@@ -5,7 +5,7 @@ use crossterm::event::{
 };
 use kpm_core::{
     CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, FolderSuggestion, LayoutPreset,
-    PaneRole, PaneState, WorkspaceState,
+    PaneRole, PaneState, PaneTarget, WorkspaceState,
 };
 use kpm_ui::rail::{RailAction, RailApp};
 use kpm_ui::theme::Theme;
@@ -540,8 +540,7 @@ fn right_click_pane_context_menu_handles_focus_rename_swap_main_and_magnify_rest
     assert_eq!(
         app.handle_event(left_click(sx, sy)),
         RailAction::SendCommand(DaemonCommand::SwapMainPane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
         })
     );
 
@@ -554,8 +553,7 @@ fn right_click_pane_context_menu_handles_focus_rename_swap_main_and_magnify_rest
     assert_eq!(
         app.handle_event(left_click(mx, my)),
         RailAction::SendCommand(DaemonCommand::ToggleMagnifyPane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
         })
     );
 
@@ -571,8 +569,7 @@ fn right_click_pane_context_menu_handles_focus_rename_swap_main_and_magnify_rest
     assert_eq!(
         app.handle_event(left_click(rx, ry)),
         RailAction::SendCommand(DaemonCommand::ToggleMagnifyPane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
         })
     );
 
@@ -606,21 +603,30 @@ fn right_click_pane_context_menu_handles_focus_rename_swap_main_and_magnify_rest
     assert_eq!(
         app.handle_event(key(KeyCode::Enter)),
         RailAction::SendCommand(DaemonCommand::RenamePane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
             title: "Claude Pair".into(),
         })
     );
 }
 
 #[test]
-fn confirmation_prompts_only_for_active_processes_and_keyboard_shortcuts_drive_all_actions() {
+fn confirmation_prompts_via_daemon_confirm_required_and_q_does_not_quit_rail() {
     let mut terminal = Terminal::new(TestBackend::new(26, 22)).expect("test terminal");
     let mut app = RailApp::new(Theme::default_with_color(true));
     app.apply_response(DaemonResponse::Snapshot(multi_pane_snapshot()));
     render(&mut terminal, &mut app);
 
-    // 1. Idle pane ("Shell", has_active_child: false) closes immediately with force=false.
+    // Persistent chrome rail must ignore 'q' and only quit on Ctrl+C.
+    assert_eq!(app.handle_event(key(KeyCode::Char('q'))), RailAction::None);
+    assert_eq!(
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL
+        ))),
+        RailAction::Quit
+    );
+
+    // 1. Idle pane ("Shell") dispatches ClosePane with force=false directly to daemon.
     let (sx, sy) = find_text_coords(&terminal, "Shell");
     app.handle_event(right_click(sx, sy));
     render(&mut terminal, &mut app);
@@ -628,20 +634,33 @@ fn confirmation_prompts_only_for_active_processes_and_keyboard_shortcuts_drive_a
     assert_eq!(
         app.handle_event(left_click(cx, cy)),
         RailAction::SendCommand(DaemonCommand::ClosePane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-1".into(),
+            target: PaneTarget::new("ws-1", "pane-1"),
             force: false,
         })
     );
     render(&mut terminal, &mut app);
     assert!(!buffer_text(&terminal).contains("Confirm"));
 
-    // 2. Active-child pane ("Claude", has_active_child: true) opens confirmation modal instead of closing immediately.
+    // 2. Active-child pane ("Claude") ALSO dispatches ClosePane { force: false } to daemon (no local has_active_child check).
     let (clx, cly) = find_text_coords(&terminal, "Claude");
     app.handle_event(right_click(clx, cly));
     render(&mut terminal, &mut app);
     let (cx, cy) = find_text_coords(&terminal, "Close");
-    assert_eq!(app.handle_event(left_click(cx, cy)), RailAction::None);
+    assert_eq!(
+        app.handle_event(left_click(cx, cy)),
+        RailAction::SendCommand(DaemonCommand::ClosePane {
+            target: PaneTarget::new("ws-1", "pane-2"),
+            force: false,
+        })
+    );
+    // Daemon responds with ConfirmRequired -> opens confirmation modal.
+    app.apply_response(DaemonResponse::ConfirmRequired {
+        target: ConfirmTarget::Pane {
+            workspace_id: "ws-1".into(),
+            pane_id: "pane-2".into(),
+        },
+        reason: "Pane 'Claude' has an active running process".into(),
+    });
     render(&mut terminal, &mut app);
     let modal = buffer_text(&terminal);
     assert!(modal.contains("Claude"));
@@ -654,12 +673,24 @@ fn confirmation_prompts_only_for_active_processes_and_keyboard_shortcuts_drive_a
     render(&mut terminal, &mut app);
     assert!(!buffer_text(&terminal).contains("[Confirm]"));
 
-    // 3. Removing workspace ws-1 (which contains active Claude pane) prompts; Confirm emits force=true.
+    // 3. Removing workspace ws-1 dispatches RemoveWorkspace { force: false }; ConfirmRequired -> modal -> Confirm emits force=true.
     let (wx, wy) = find_text_coords(&terminal, "portfolio");
     app.handle_event(right_click(wx, wy));
     render(&mut terminal, &mut app);
     let (rx, ry) = find_text_coords(&terminal, "Remove");
-    assert_eq!(app.handle_event(left_click(rx, ry)), RailAction::None);
+    assert_eq!(
+        app.handle_event(left_click(rx, ry)),
+        RailAction::SendCommand(DaemonCommand::RemoveWorkspace {
+            workspace_id: "ws-1".into(),
+            force: false,
+        })
+    );
+    app.apply_response(DaemonResponse::ConfirmRequired {
+        target: ConfirmTarget::Workspace {
+            workspace_id: "ws-1".into(),
+        },
+        reason: "Workspace 'portfolio' has active running processes".into(),
+    });
     render(&mut terminal, &mut app);
     assert!(buffer_text(&terminal).contains("[Confirm]"));
 
@@ -673,7 +704,7 @@ fn confirmation_prompts_only_for_active_processes_and_keyboard_shortcuts_drive_a
     );
     app.apply_response(DaemonResponse::Ok);
 
-    // 4. Removing idle workspace ws-2 executes immediately with force=false.
+    // 4. Removing idle workspace ws-2 dispatches force=false.
     render(&mut terminal, &mut app);
     let (w2x, w2y) = find_text_coords(&terminal, "Fake MC Studio");
     app.handle_event(right_click(w2x, w2y));
@@ -700,15 +731,13 @@ fn confirmation_prompts_only_for_active_processes_and_keyboard_shortcuts_drive_a
     assert_eq!(
         app.handle_event(key(KeyCode::Char('y'))),
         RailAction::SendCommand(DaemonCommand::ClosePane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-3".into(),
+            target: PaneTarget::new("ws-1", "pane-3"),
             force: true,
         })
     );
     app.apply_response(DaemonResponse::Ok);
 
     // 6. Keyboard equivalents: 'm' opens context menu, 'a' opens Add Pane, 'r' renames, 's' swaps main, 'z' magnifies, 'd' deletes.
-    // Move selection back to ws-1 (row 0) via Up keys, then 'm' opens Workspace menu -> Esc closes it.
     for _ in 0..5 {
         app.handle_event(key(KeyCode::Up));
     }
@@ -730,21 +759,19 @@ fn confirmation_prompts_only_for_active_processes_and_keyboard_shortcuts_drive_a
         })
     );
 
-    // Move Down twice to pane-2 ("Claude", active child) -> 's' Swap Main, 'z' Magnify, 'r' Rename, 'd' Close (prompts) -> 'n' cancels.
+    // Move Down twice to pane-2 ("Claude") -> 's' Swap Main, 'z' Magnify, 'r' Rename, 'd' Close -> ConfirmRequired -> 'n' cancels.
     app.handle_event(key(KeyCode::Down));
     app.handle_event(key(KeyCode::Down));
     assert_eq!(
         app.handle_event(key(KeyCode::Char('s'))),
         RailAction::SendCommand(DaemonCommand::SwapMainPane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
         })
     );
     assert_eq!(
         app.handle_event(key(KeyCode::Char('z'))),
         RailAction::SendCommand(DaemonCommand::ToggleMagnifyPane {
-            workspace_id: "ws-1".into(),
-            pane_id: "pane-2".into(),
+            target: PaneTarget::new("ws-1", "pane-2"),
         })
     );
     app.handle_event(key(KeyCode::Char('r')));
@@ -752,7 +779,20 @@ fn confirmation_prompts_only_for_active_processes_and_keyboard_shortcuts_drive_a
     assert!(buffer_text(&terminal).contains("Rename pane"));
     app.handle_event(key(KeyCode::Esc));
 
-    assert_eq!(app.handle_event(key(KeyCode::Char('d'))), RailAction::None);
+    assert_eq!(
+        app.handle_event(key(KeyCode::Char('d'))),
+        RailAction::SendCommand(DaemonCommand::ClosePane {
+            target: PaneTarget::new("ws-1", "pane-2"),
+            force: false,
+        })
+    );
+    app.apply_response(DaemonResponse::ConfirmRequired {
+        target: ConfirmTarget::Pane {
+            workspace_id: "ws-1".into(),
+            pane_id: "pane-2".into(),
+        },
+        reason: "Pane 'Claude' has an active running process".into(),
+    });
     render(&mut terminal, &mut app);
     assert!(buffer_text(&terminal).contains("[Confirm]"));
     app.handle_event(key(KeyCode::Char('n')));

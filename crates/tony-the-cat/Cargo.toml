@@ -9,9 +9,9 @@ anyhow.workspace = true
 clap.workspace = true
 dirs.workspace = true
 kpm-core = { path = "../kpm-core" }
+serde_json.workspace = true
 
 [dev-dependencies]
 kpm-daemon = { path = "../kpm-daemon" }
-serde_json.workspace = true
 tempfile.workspace = true
 tokio.workspace = true

@@ -102,6 +102,16 @@ impl<R: ProcessRunner> KittyCliPort<R> {
         Ok(output.stdout)
     }
 
+    fn run_at_target(
+        &self,
+        subcommand_args: &[String],
+        kind: &'static str,
+        id: u64,
+    ) -> Result<String, KittyError> {
+        self.run_at(subcommand_args)
+            .map_err(|err| map_not_found(err, kind, id))
+    }
+
     fn parse_window_id(raw: &str, context: &str) -> Result<u64, KittyError> {
         raw.trim()
             .parse::<u64>()
@@ -197,7 +207,7 @@ impl<R: ProcessRunner> KittyPort for KittyCliPort<R> {
         }
         Self::append_command_args(&mut args, &req.command);
 
-        let stdout = self.run_at(&args)?;
+        let stdout = self.run_at_target(&args, "workspace", req.tab_id)?;
         Self::parse_window_id(&stdout, "launching pane")
     }
 
@@ -224,58 +234,82 @@ impl<R: ProcessRunner> KittyPort for KittyCliPort<R> {
     }
 
     fn focus_workspace(&self, tab_id: u64) -> Result<(), KittyError> {
-        self.run_at(&[
-            "focus-tab".to_string(),
-            "-m".to_string(),
-            format!("id:{tab_id}"),
-        ])?;
+        self.run_at_target(
+            &[
+                "focus-tab".to_string(),
+                "-m".to_string(),
+                format!("id:{tab_id}"),
+            ],
+            "workspace",
+            tab_id,
+        )?;
         Ok(())
     }
 
     fn focus_pane(&self, window_id: u64) -> Result<(), KittyError> {
-        self.run_at(&[
-            "focus-window".to_string(),
-            "-m".to_string(),
-            format!("id:{window_id}"),
-        ])?;
+        self.run_at_target(
+            &[
+                "focus-window".to_string(),
+                "-m".to_string(),
+                format!("id:{window_id}"),
+            ],
+            "pane",
+            window_id,
+        )?;
         Ok(())
     }
 
     fn close_pane(&self, window_id: u64) -> Result<(), KittyError> {
-        self.run_at(&[
-            "close-window".to_string(),
-            "-m".to_string(),
-            format!("id:{window_id}"),
-        ])?;
+        self.run_at_target(
+            &[
+                "close-window".to_string(),
+                "-m".to_string(),
+                format!("id:{window_id}"),
+            ],
+            "pane",
+            window_id,
+        )?;
         Ok(())
     }
 
     fn close_workspace(&self, tab_id: u64) -> Result<(), KittyError> {
-        self.run_at(&[
-            "close-tab".to_string(),
-            "-m".to_string(),
-            format!("id:{tab_id}"),
-        ])?;
+        self.run_at_target(
+            &[
+                "close-tab".to_string(),
+                "-m".to_string(),
+                format!("id:{tab_id}"),
+            ],
+            "workspace",
+            tab_id,
+        )?;
         Ok(())
     }
 
     fn rename_workspace(&self, tab_id: u64, title: &str) -> Result<(), KittyError> {
-        self.run_at(&[
-            "set-tab-title".to_string(),
-            "-m".to_string(),
-            format!("id:{tab_id}"),
-            title.to_string(),
-        ])?;
+        self.run_at_target(
+            &[
+                "set-tab-title".to_string(),
+                "-m".to_string(),
+                format!("id:{tab_id}"),
+                title.to_string(),
+            ],
+            "workspace",
+            tab_id,
+        )?;
         Ok(())
     }
 
     fn rename_pane(&self, window_id: u64, title: &str) -> Result<(), KittyError> {
-        self.run_at(&[
-            "set-window-title".to_string(),
-            "-m".to_string(),
-            format!("id:{window_id}"),
-            title.to_string(),
-        ])?;
+        self.run_at_target(
+            &[
+                "set-window-title".to_string(),
+                "-m".to_string(),
+                format!("id:{window_id}"),
+                title.to_string(),
+            ],
+            "pane",
+            window_id,
+        )?;
         Ok(())
     }
 
@@ -287,25 +321,33 @@ impl<R: ProcessRunner> KittyPort for KittyCliPort<R> {
         }
         // Kitty's `layout_action bias` applies to the tab's active window group.
         self.focus_pane(window_id)?;
-        self.run_at(&[
-            "action".to_string(),
-            "-m".to_string(),
-            format!("id:{window_id}"),
-            "layout_action".to_string(),
-            "bias".to_string(),
-            bias_percent.to_string(),
-        ])?;
+        self.run_at_target(
+            &[
+                "action".to_string(),
+                "-m".to_string(),
+                format!("id:{window_id}"),
+                "layout_action".to_string(),
+                "bias".to_string(),
+                bias_percent.to_string(),
+            ],
+            "pane",
+            window_id,
+        )?;
         Ok(())
     }
 
     fn toggle_stack(&self, window_id: u64) -> Result<(), KittyError> {
-        self.run_at(&[
-            "action".to_string(),
-            "-m".to_string(),
-            format!("id:{window_id}"),
-            "toggle_layout".to_string(),
-            "stack".to_string(),
-        ])?;
+        self.run_at_target(
+            &[
+                "action".to_string(),
+                "-m".to_string(),
+                format!("id:{window_id}"),
+                "toggle_layout".to_string(),
+                "stack".to_string(),
+            ],
+            "pane",
+            window_id,
+        )?;
         Ok(())
     }
 
@@ -315,12 +357,16 @@ impl<R: ProcessRunner> KittyPort for KittyCliPort<R> {
         main_window_id: u64,
         preset: LayoutPreset,
     ) -> Result<(), KittyError> {
-        self.run_at(&[
-            "goto-layout".to_string(),
-            "-m".to_string(),
-            format!("id:{tab_id}"),
-            preset.kitty_layout_name().to_string(),
-        ])?;
+        self.run_at_target(
+            &[
+                "goto-layout".to_string(),
+                "-m".to_string(),
+                format!("id:{tab_id}"),
+                preset.kitty_layout_name().to_string(),
+            ],
+            "workspace",
+            tab_id,
+        )?;
         if let Some(bias) = preset.primary_bias_percent() {
             self.set_split_bias(main_window_id, bias)?;
         }
@@ -330,14 +376,35 @@ impl<R: ProcessRunner> KittyPort for KittyCliPort<R> {
     fn swap_main(&self, window_id: u64) -> Result<(), KittyError> {
         // Kitty's `move_window_to_top` moves `active_group_idx`, so focus the target pane first.
         self.focus_pane(window_id)?;
-        self.run_at(&[
-            "action".to_string(),
-            "-m".to_string(),
-            format!("id:{window_id}"),
-            "move_window_to_top".to_string(),
-        ])?;
+        self.run_at_target(
+            &[
+                "action".to_string(),
+                "-m".to_string(),
+                format!("id:{window_id}"),
+                "move_window_to_top".to_string(),
+            ],
+            "pane",
+            window_id,
+        )?;
         Ok(())
     }
+}
+
+fn map_not_found(err: KittyError, kind: &'static str, id: u64) -> KittyError {
+    match &err {
+        KittyError::CommandFailed { stderr, .. } if is_not_found_stderr(stderr) => {
+            KittyError::NotFound { kind, id }
+        }
+        _ => err,
+    }
+}
+
+fn is_not_found_stderr(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("no matching window")
+        || lower.contains("no matching tab")
+        || lower.contains("no matching os window")
+        || lower.contains("not found")
 }
 
 #[derive(Debug, Deserialize)]

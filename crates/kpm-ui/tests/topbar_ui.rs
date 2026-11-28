@@ -297,7 +297,7 @@ fn topbar_keyboard_shortcuts_drive_all_actions_and_presets() {
     );
     assert_eq!(
         app.handle_event(key(KeyCode::Char('q'), KeyModifiers::NONE)),
-        TopbarAction::Quit
+        TopbarAction::None
     );
     assert_eq!(
         app.handle_event(key(KeyCode::Char('c'), KeyModifiers::CONTROL)),

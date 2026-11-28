@@ -60,14 +60,6 @@ impl LaunchPlan {
             .with_context(|| format!("spawning `{}`", self.display_command()))
     }
 
-    /// Replaces the current process with Kitty using `execvp` on Unix.
-    #[cfg(unix)]
-    pub fn exec(&self) -> anyhow::Error {
-        use std::os::unix::process::CommandExt;
-        let err = Command::new(&self.program).args(&self.args).exec();
-        anyhow::Error::new(err).context(format!("exec `{}`", self.display_command()))
-    }
-
     /// Waits until Kitty's remote-control socket responds to `kitty @ ls`.
     pub fn wait_for_socket(
         &self,
