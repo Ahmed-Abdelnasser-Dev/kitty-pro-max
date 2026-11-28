@@ -4,9 +4,11 @@ use std::io;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use std::sync::Arc;
+
 use kpm_core::{
-    AdapterError, CommandOutput, ContainerProvider, DockerTelemetry, GpuTelemetry, HostAdapters,
-    ProcessRunner,
+    AdapterError, CommandOutput, ContainerProvider, ContainerState, DockerTelemetry,
+    FakeToolResolver, GpuTelemetry, HostAdapters, ProcessRunner,
 };
 use kpm_daemon::adapters::{
     DockerCliAdapter, GpuProbe, LinuxGpuProbe, LinuxHostAdapters, ProcTelemetryProvider,
@@ -234,7 +236,7 @@ fn docker_adapter_counts_running_containers_and_degrades_to_off_when_stopped_or_
             assert_eq!(total_count, 3);
             assert_eq!(containers.len(), 3);
             assert_eq!(containers[0].name, "wp_nginx");
-            assert_eq!(containers[2].state, "exited");
+            assert_eq!(containers[2].state, ContainerState::Exited);
         }
         DockerTelemetry::Off => panic!("expected DockerTelemetry::Running"),
     }
@@ -418,4 +420,38 @@ fn linux_host_adapters_samples_real_proc_meminfo_without_panicking() {
     assert!(snap.ram_total_bytes > 0, "expected nonzero host RAM total");
     assert!(snap.ram_used_bytes <= snap.ram_total_bytes);
     assert!(!snap.top_processes.is_empty(), "expected live top processes");
+}
+
+#[test]
+fn docker_adapter_discovers_podman_via_tool_resolver_and_degrades_when_none_installed() {
+    let podman_tools = Arc::new(FakeToolResolver::new().with_binary("podman", "/usr/bin/podman"));
+    let podman_adapter = DockerCliAdapter::with_tools(
+        podman_tools,
+        ScriptedRunner::from_results(vec![Ok(CommandOutput {
+            status_code: Some(0),
+            stdout: "abc123\tdev_db\tpostgres:16\trunning\tUp 5m\n".into(),
+            stderr: String::new(),
+        })]),
+    );
+
+    match podman_adapter.sample_containers() {
+        DockerTelemetry::Running {
+            running_count,
+            containers,
+            ..
+        } => {
+            assert_eq!(running_count, 1);
+            assert_eq!(containers[0].name, "dev_db");
+            assert_eq!(containers[0].state, ContainerState::Running);
+        }
+        DockerTelemetry::Off => panic!("expected podman discovery to report Running"),
+    }
+
+    let empty_tools = Arc::new(FakeToolResolver::new());
+    let missing_adapter = DockerCliAdapter::with_tools(empty_tools, ScriptedRunner::from_results(vec![]));
+    assert_eq!(missing_adapter.sample_containers(), DockerTelemetry::Off);
+    assert!(matches!(
+        missing_adapter.start_container("dev_db"),
+        Err(AdapterError::Unavailable(_))
+    ));
 }

@@ -1,7 +1,12 @@
 use std::fs;
+use std::path::Path;
+use std::process::Command;
 
 use tempfile::TempDir;
-use tony_the_cat::config::{RuntimePaths, prepare_runtime_session, render_runtime_kitty_conf};
+use tony_the_cat::config::{
+    RuntimePaths, prepare_runtime_session, render_runtime_kitty_conf,
+    render_runtime_kitty_conf_with_ctl,
+};
 
 #[test]
 fn layered_config_includes_user_conf_first_and_layers_cockpit_settings() {
@@ -65,4 +70,52 @@ fn layered_config_omits_include_when_user_conf_does_not_exist() {
 
     let rendered = render_runtime_kitty_conf(None, &session.socket_path);
     assert!(!rendered.contains("include "));
+}
+
+#[test]
+fn layered_config_emits_global_cockpit_keybindings_parsable_by_kitty_0_51() {
+    let temp = TempDir::new().expect("tempdir");
+    let kitty_sock = temp.path().join("kitty.sock");
+    let daemon_sock = temp.path().join("daemon with spaces.sock");
+    let ctl_bin = Path::new("/tmp/bin dir/tony-the-cat");
+
+    let rendered = render_runtime_kitty_conf_with_ctl(None, &kitty_sock, &daemon_sock, ctl_bin);
+    assert!(rendered.contains("map ctrl+alt+1 remote_control focus-window --match title:^rail$"));
+    assert!(rendered.contains("map ctrl+alt+2 remote_control focus-window --match title:^topbar$"));
+    assert!(rendered.contains("map ctrl+alt+3 remote_control focus-window --match title:^dock$"));
+    assert!(rendered.contains("map ctrl+alt+r launch --type=background"));
+    assert!(rendered.contains("toggle-resources"));
+    assert!(rendered.contains("layout 70/30"));
+    assert!(rendered.contains("layout 50/50"));
+    assert!(rendered.contains("layout focus"));
+    assert!(rendered.contains("next-workspace"));
+    assert!(rendered.contains("prev-workspace"));
+
+    // Verify rendered config also includes bindings via 2-arg helper.
+    let basic = render_runtime_kitty_conf(None, &kitty_sock);
+    assert!(basic.contains("map ctrl+alt+1 remote_control focus-window --match title:^rail$"));
+    assert!(basic.contains("toggle-resources"));
+
+    // If real Kitty is installed, verify Kitty 0.51 parses the exact generated config without error.
+    if Command::new("kitty")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        let conf_path = temp.path().join("cockpit.conf");
+        fs::write(&conf_path, &rendered).expect("write conf");
+        let output = Command::new("kitty")
+            .args([
+                "+runpy",
+                "import sys; from kitty.config import load_config; load_config(sys.argv[1])",
+                conf_path.to_str().expect("utf8 path"),
+            ])
+            .output()
+            .expect("run kitty +runpy");
+        assert!(
+            output.status.success(),
+            "kitty +runpy failed to parse generated config: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
 }

@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use kpm_core::{
-    ContainerAction, ContainerSummary, DaemonCommand, DaemonResponse, DockerTelemetry,
-    FakeHostAdapters, FakeKittyPort, GpuTelemetry, TelemetrySnapshot,
+    ContainerAction, ContainerState, ContainerSummary, DaemonCommand, DaemonResponse,
+    DockerTelemetry, FakeHostAdapters, FakeKittyPort, GpuTelemetry, TelemetrySnapshot,
 };
 use kpm_daemon::daemon::{DaemonConfig, DaemonEngine};
 use kpm_daemon::server::DaemonServer;
@@ -57,6 +57,7 @@ async fn daemon_polls_host_adapters_at_interval_and_broadcasts_telemetry_snapsho
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(proj_dir),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");
@@ -142,14 +143,14 @@ async fn daemon_server_executes_container_start_stop_and_broadcasts_refreshed_te
                     id: "c1".into(),
                     name: "wp_nginx".into(),
                     image: "nginx:alpine".into(),
-                    state: "running".into(),
+                    state: ContainerState::Running,
                     status: "Up 2 hours".into(),
                 },
                 ContainerSummary {
                     id: "c2".into(),
                     name: "redis_cache".into(),
                     image: "redis:7".into(),
-                    state: "exited".into(),
+                    state: ContainerState::Exited,
                     status: "Exited (0) 3 days ago".into(),
                 },
             ],
@@ -166,6 +167,7 @@ async fn daemon_server_executes_container_start_stop_and_broadcasts_refreshed_te
             home_dir: Some(temp.path().to_path_buf()),
             default_workspace_dir: Some(proj_dir),
             chrome_window_ids: vec![],
+            ..DaemonConfig::default()
         },
     )
     .expect("bootstrap daemon");
@@ -210,7 +212,7 @@ async fn daemon_server_executes_container_start_stop_and_broadcasts_refreshed_te
             ..
         } => {
             assert_eq!(*running_count, 2);
-            assert_eq!(containers[1].state, "running");
+            assert_eq!(containers[1].state, ContainerState::Running);
         }
         DockerTelemetry::Off => panic!("expected Running"),
     }
@@ -235,7 +237,7 @@ async fn daemon_server_executes_container_start_stop_and_broadcasts_refreshed_te
             ..
         } => {
             assert_eq!(*running_count, 1);
-            assert_eq!(containers[0].state, "exited");
+            assert_eq!(containers[0].state, ContainerState::Exited);
         }
         DockerTelemetry::Off => panic!("expected Running"),
     }

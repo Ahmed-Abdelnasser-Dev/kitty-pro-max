@@ -2,7 +2,7 @@ use std::sync::Mutex;
 
 use thiserror::Error;
 
-use crate::telemetry::{DockerTelemetry, HostMetrics, TelemetrySnapshot};
+use crate::telemetry::{ContainerState, DockerTelemetry, HostMetrics, TelemetrySnapshot};
 
 /// Errors returned by host or container **Adapters**.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -147,18 +147,15 @@ impl FakeHostAdapters {
 
                 match action {
                     ContainerAction::Start => {
-                        container.state = "running".into();
+                        container.state = ContainerState::Running;
                         container.status = "Up just now".into();
                     }
                     ContainerAction::Stop => {
-                        container.state = "exited".into();
+                        container.state = ContainerState::Exited;
                         container.status = "Exited (0) just now".into();
                     }
                 }
-                *running_count = containers
-                    .iter()
-                    .filter(|c| c.state.eq_ignore_ascii_case("running"))
-                    .count();
+                *running_count = containers.iter().filter(|c| c.state.is_running()).count();
                 *total_count = containers.len();
                 self.actions
                     .lock()

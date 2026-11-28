@@ -5,6 +5,7 @@ pub mod ipc;
 pub mod kitty_cli;
 pub mod kitty_port;
 pub mod telemetry;
+pub mod tools;
 
 pub use adapters::{
     AdapterError, CompositeHostAdapters, ContainerAction, ContainerProvider, FakeHostAdapters,
@@ -18,11 +19,12 @@ pub use domain::{
 pub use fake_kitty::FakeKittyPort;
 pub use ipc::{
     CockpitSnapshot, ConfirmTarget, DaemonCommand, DaemonResponse, FolderSuggestion, PaneState,
-    WorkspaceState,
+    PaneTarget, WorkspaceState,
 };
 pub use kitty_cli::{CommandOutput, KittyCliPort, ProcessRunner, SystemProcessRunner};
 pub use kitty_port::KittyPort;
 pub use telemetry::{
-    ContainerSummary, DockerTelemetry, GpuTelemetry, HostMetrics, ProcessMetrics,
+    ContainerState, ContainerSummary, DockerTelemetry, GpuTelemetry, HostMetrics, ProcessMetrics,
     TelemetrySnapshot,
 };
+pub use tools::{FakeToolResolver, SystemToolResolver, ToolResolver};

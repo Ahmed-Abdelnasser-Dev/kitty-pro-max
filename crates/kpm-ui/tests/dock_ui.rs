@@ -86,7 +86,7 @@ fn dock_renders_single_line_telemetry_and_right_aligned_resources() {
     assert!(line.contains("Docker 3"), "line: {line}");
     assert!(line.trim_end().ends_with("Resources"), "line: {line}");
 
-    // Left-clicking Resources triggers ToggleResources; q triggers Quit.
+    // Left-clicking Resources triggers ToggleResources; q is ignored on persistent dock; Ctrl+C quits.
     let res_x = find_col(&term, "Resources");
     assert_eq!(
         app.handle_event(Event::Mouse(MouseEvent {
@@ -101,6 +101,13 @@ fn dock_renders_single_line_telemetry_and_right_aligned_resources() {
         app.handle_event(Event::Key(KeyEvent::new(
             KeyCode::Char('q'),
             KeyModifiers::NONE
+        ))),
+        DockAction::None
+    );
+    assert_eq!(
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL
         ))),
         DockAction::Quit
     );

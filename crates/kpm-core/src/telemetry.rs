@@ -1,3 +1,5 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
 /// Live host + container telemetry snapshot attached to `CockpitSnapshot`.
@@ -58,13 +60,72 @@ pub enum DockerTelemetry {
     Off,
 }
 
+/// Lifecycle state of an individual container reported by the container runtime adapter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ContainerState {
+    Running,
+    Exited,
+    Paused,
+    Created,
+    Dead,
+    #[serde(untagged)]
+    Other(String),
+}
+
+impl ContainerState {
+    /// Parses a raw state string from Docker/Podman into a typed `ContainerState`.
+    #[must_use]
+    pub fn from_raw(raw: &str) -> Self {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("running") {
+            Self::Running
+        } else if trimmed.eq_ignore_ascii_case("exited") {
+            Self::Exited
+        } else if trimmed.eq_ignore_ascii_case("paused") {
+            Self::Paused
+        } else if trimmed.eq_ignore_ascii_case("created") {
+            Self::Created
+        } else if trimmed.eq_ignore_ascii_case("dead") {
+            Self::Dead
+        } else {
+            Self::Other(trimmed.to_string())
+        }
+    }
+
+    /// Returns `true` when the container is in the `Running` state.
+    #[must_use]
+    pub const fn is_running(&self) -> bool {
+        matches!(self, Self::Running)
+    }
+
+    /// Returns the lowercase canonical string representation of this state.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Running => "running",
+            Self::Exited => "exited",
+            Self::Paused => "paused",
+            Self::Created => "created",
+            Self::Dead => "dead",
+            Self::Other(s) => s.as_str(),
+        }
+    }
+}
+
+impl fmt::Display for ContainerState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// Summary of an individual container reported by the container runtime adapter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerSummary {
     pub id: String,
     pub name: String,
     pub image: String,
-    pub state: String,
+    pub state: ContainerState,
     pub status: String,
 }
 

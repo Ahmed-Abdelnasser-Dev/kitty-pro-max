@@ -1,19 +1,22 @@
+use std::sync::Arc;
+
 use kpm_core::{
-    AdapterError, ContainerProvider, ContainerSummary, DockerTelemetry, ProcessRunner,
-    SystemProcessRunner,
+    AdapterError, ContainerProvider, ContainerState, ContainerSummary, DockerTelemetry,
+    ProcessRunner, SystemProcessRunner, SystemToolResolver, ToolResolver,
 };
 
-/// Container status adapter probing `docker ps -a` and degrading quietly to `DockerTelemetry::Off`.
+/// Container status adapter probing `docker`/`podman ps -a` and degrading quietly to `DockerTelemetry::Off`.
 #[derive(Debug)]
 pub struct DockerCliAdapter<R: ProcessRunner = SystemProcessRunner> {
-    docker_bin: String,
+    explicit_bin: Option<String>,
+    tools: Arc<dyn ToolResolver>,
     runner: R,
 }
 
 impl DockerCliAdapter<SystemProcessRunner> {
     #[must_use]
     pub fn new() -> Self {
-        Self::with_runner("docker", SystemProcessRunner)
+        Self::with_tools(Arc::new(SystemToolResolver::new()), SystemProcessRunner)
     }
 }
 
@@ -27,14 +30,36 @@ impl<R: ProcessRunner> DockerCliAdapter<R> {
     #[must_use]
     pub fn with_runner(docker_bin: impl Into<String>, runner: R) -> Self {
         Self {
-            docker_bin: docker_bin.into(),
+            explicit_bin: Some(docker_bin.into()),
+            tools: Arc::new(SystemToolResolver::new()),
             runner,
         }
+    }
+
+    #[must_use]
+    pub fn with_tools(tools: Arc<dyn ToolResolver>, runner: R) -> Self {
+        Self {
+            explicit_bin: None,
+            tools,
+            runner,
+        }
+    }
+
+    fn resolve_container_bin(&self) -> Option<String> {
+        if let Some(bin) = &self.explicit_bin {
+            return Some(bin.clone());
+        }
+        self.tools
+            .resolve_binary(&["docker", "podman"])
+            .map(|p| p.display().to_string())
     }
 }
 
 impl<R: ProcessRunner> ContainerProvider for DockerCliAdapter<R> {
     fn sample_containers(&self) -> DockerTelemetry {
+        let Some(bin) = self.resolve_container_bin() else {
+            return DockerTelemetry::Off;
+        };
         let args = vec![
             "ps".to_string(),
             "-a".to_string(),
@@ -42,7 +67,7 @@ impl<R: ProcessRunner> ContainerProvider for DockerCliAdapter<R> {
             "{{.ID}}\t{{.Names}}\t{{.Image}}\t{{.State}}\t{{.Status}}".to_string(),
         ];
 
-        let Ok(output) = self.runner.run(&self.docker_bin, &args) else {
+        let Ok(output) = self.runner.run(&bin, &args) else {
             return DockerTelemetry::Off;
         };
         if output.status_code != Some(0) {
@@ -69,16 +94,21 @@ impl<R: ProcessRunner> DockerCliAdapter<R> {
                 "container id or name cannot be empty".into(),
             ));
         }
+        let Some(bin) = self.resolve_container_bin() else {
+            return Err(AdapterError::Unavailable(
+                "no container runtime (docker/podman) found".into(),
+            ));
+        };
 
         let args = vec![verb.to_string(), target.to_string()];
         let output = self
             .runner
-            .run(&self.docker_bin, &args)
-            .map_err(|err| AdapterError::Unavailable(format!("docker unavailable: {err}")))?;
+            .run(&bin, &args)
+            .map_err(|err| AdapterError::Unavailable(format!("container runtime unavailable: {err}")))?;
 
         if output.status_code != Some(0) {
             return Err(AdapterError::CommandFailed {
-                command: format!("{} {verb} {target}", self.docker_bin),
+                command: format!("{bin} {verb} {target}"),
                 code: output.status_code,
                 stderr: output.stderr.trim().to_string(),
             });
@@ -108,15 +138,12 @@ fn parse_docker_ps_tsv(stdout: &str) -> DockerTelemetry {
             id: id.trim().to_string(),
             name: name.trim().to_string(),
             image: image.trim().to_string(),
-            state: state.trim().to_string(),
+            state: ContainerState::from_raw(state),
             status: status.trim().to_string(),
         });
     }
 
-    let running_count = containers
-        .iter()
-        .filter(|c| c.state.eq_ignore_ascii_case("running"))
-        .count();
+    let running_count = containers.iter().filter(|c| c.state.is_running()).count();
 
     DockerTelemetry::Running {
         running_count,

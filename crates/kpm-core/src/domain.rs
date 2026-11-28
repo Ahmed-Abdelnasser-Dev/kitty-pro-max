@@ -46,6 +46,15 @@ impl LayoutPreset {
             Self::Focus => None,
         }
     }
+
+    /// Returns the companion **Pane** bias percentage passed to `kitty @ launch --bias=N`.
+    #[must_use]
+    pub const fn companion_bias_percent(self) -> Option<u8> {
+        match self.primary_bias_percent() {
+            Some(primary) => Some(100 - primary),
+            None => None,
+        }
+    }
 }
 
 /// Persistent or managed **Workspace** domain entity.

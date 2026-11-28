@@ -9,8 +9,9 @@ use ratatui::layout::Rect;
 use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
-use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+use unicode_width::UnicodeWidthStr;
 
+use crate::layout_util::{clip_spans_to_width, rect_contains};
 use crate::theme::Theme;
 
 /// High-level outcome produced by handling an input event in the Bottom Telemetry Dock.
@@ -76,7 +77,6 @@ impl DockApp {
                 kind: KeyEventKind::Press | KeyEventKind::Repeat,
                 ..
             }) => match code {
-                KeyCode::Char('q') => DockAction::Quit,
                 KeyCode::Char('c') if modifiers.contains(KeyModifiers::CONTROL) => DockAction::Quit,
                 KeyCode::Char('r') => DockAction::ToggleResources,
                 _ => DockAction::None,
@@ -392,34 +392,4 @@ fn format_rate(bytes_per_sec: u64, compact: bool) -> String {
         let gb = b / GIB;
         format!("{gb:.1}GB{suffix}")
     }
-}
-
-fn rect_contains(rect: Rect, x: u16, y: u16) -> bool {
-    x >= rect.x
-        && x < rect.x.saturating_add(rect.width)
-        && y >= rect.y
-        && y < rect.y.saturating_add(rect.height)
-}
-
-fn clip_spans_to_width(spans: Vec<Span<'static>>, max_width: usize) -> Vec<Span<'static>> {
-    let mut remaining = max_width;
-    let mut out = Vec::new();
-    for span in spans {
-        if remaining == 0 {
-            break;
-        }
-        let mut kept = String::new();
-        for ch in span.content.chars() {
-            let w = ch.width().unwrap_or(0);
-            if w > remaining {
-                break;
-            }
-            remaining -= w;
-            kept.push(ch);
-        }
-        if !kept.is_empty() {
-            out.push(Span::styled(kept, span.style));
-        }
-    }
-    out
 }

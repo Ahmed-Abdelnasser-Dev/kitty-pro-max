@@ -1,6 +1,6 @@
 use kpm_core::{
-    AdapterError, CockpitSnapshot, ContainerAction, ContainerSummary, DaemonResponse,
-    DockerTelemetry, FakeHostAdapters, GpuTelemetry, HostAdapters, ProcessMetrics,
+    AdapterError, CockpitSnapshot, ContainerAction, ContainerState, ContainerSummary,
+    DaemonResponse, DockerTelemetry, FakeHostAdapters, GpuTelemetry, HostAdapters, ProcessMetrics,
     TelemetrySnapshot,
 };
 
@@ -33,7 +33,7 @@ fn telemetry_snapshot_round_trips_and_defaults_when_omitted_in_cockpit_snapshot(
                 id: "e7d3769b7853".into(),
                 name: "wp_nginx".into(),
                 image: "nginx:alpine".into(),
-                state: "running".into(),
+                state: ContainerState::Running,
                 status: "Up 2 hours".into(),
             }],
         },
@@ -109,14 +109,14 @@ fn fake_host_adapters_starts_stops_and_records_container_actions() {
                     id: "c1".into(),
                     name: "wp_nginx".into(),
                     image: "nginx:alpine".into(),
-                    state: "running".into(),
+                    state: ContainerState::Running,
                     status: "Up 2 hours".into(),
                 },
                 ContainerSummary {
                     id: "c2".into(),
                     name: "redis_cache".into(),
                     image: "redis:7".into(),
-                    state: "exited".into(),
+                    state: ContainerState::Exited,
                     status: "Exited (0) 3 days ago".into(),
                 },
             ],
@@ -150,9 +150,42 @@ fn fake_host_adapters_starts_stops_and_records_container_actions() {
         } => {
             assert_eq!(running_count, 1);
             assert_eq!(total_count, 2);
-            assert_eq!(containers[0].state, "exited");
-            assert_eq!(containers[1].state, "running");
+            assert_eq!(containers[0].state, ContainerState::Exited);
+            assert_eq!(containers[1].state, ContainerState::Running);
         }
         DockerTelemetry::Off => panic!("expected DockerTelemetry::Running"),
     }
+}
+
+#[test]
+fn container_state_supports_known_and_other_variants_with_serde() {
+    assert!(ContainerState::Running.is_running());
+    assert!(!ContainerState::Exited.is_running());
+    assert!(!ContainerState::Paused.is_running());
+    assert!(!ContainerState::Created.is_running());
+    assert!(!ContainerState::Dead.is_running());
+    assert!(!ContainerState::Other("restarting".into()).is_running());
+
+    assert_eq!(ContainerState::Running.as_str(), "running");
+    assert_eq!(ContainerState::Exited.as_str(), "exited");
+    assert_eq!(ContainerState::Paused.as_str(), "paused");
+    assert_eq!(ContainerState::Created.as_str(), "created");
+    assert_eq!(ContainerState::Dead.as_str(), "dead");
+    assert_eq!(
+        ContainerState::Other("restarting".into()).as_str(),
+        "restarting"
+    );
+
+    assert_eq!(ContainerState::from_raw("Running"), ContainerState::Running);
+    assert_eq!(
+        ContainerState::from_raw("restarting"),
+        ContainerState::Other("restarting".into())
+    );
+
+    let json = serde_json::to_string(&ContainerState::Running).expect("serialize running");
+    assert_eq!(json, "\"running\"");
+    assert_eq!(
+        serde_json::from_str::<ContainerState>("\"restarting\"").expect("deserialize other"),
+        ContainerState::Other("restarting".into())
+    );
 }

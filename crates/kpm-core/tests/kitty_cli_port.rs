@@ -226,7 +226,10 @@ fn kitty_cli_port_builds_remote_control_commands_and_handles_errors() {
     let err = port
         .close_pane(999)
         .expect_err("non-zero exit returns error");
-    assert!(matches!(err, KittyError::CommandFailed { .. }));
+    assert!(
+        matches!(err, KittyError::NotFound { kind: "pane", id: 999 }),
+        "expected NotFound(pane, 999), got {err:?}"
+    );
 
     let calls = port.runner().calls();
     assert_eq!(
@@ -304,4 +307,115 @@ fn kitty_cli_port_builds_remote_control_commands_and_handles_errors() {
             "70",
         ]
     );
+}
+
+fn err_out(stderr: &str) -> Result<CommandOutput, std::io::Error> {
+    Ok(CommandOutput {
+        status_code: Some(1),
+        stdout: String::new(),
+        stderr: stderr.to_string(),
+    })
+}
+
+#[test]
+fn kitty_cli_port_maps_not_found_stderr_to_kitty_error_not_found() {
+    let runner = StubRunner::with_responses(vec![
+        err_out("No matching tab for expression: id:101"),
+        err_out("No matching window for expression: id:202"),
+        err_out("No matching window"),
+        err_out("No matching tab"),
+        err_out("Tab not found"),
+        err_out("Window not found"),
+        err_out("No matching window for expression: id:206"), // set_split_bias -> focus_pane
+        ok(""),                                               // set_split_bias (second call) -> focus_pane succeeds
+        err_out("No matching window for expression: id:207"), // set_split_bias (second call) -> action fails
+        err_out("No matching window for expression: id:208"), // toggle_stack
+        err_out("No matching window for expression: id:209"), // swap_main -> focus_pane
+        ok(""),                                               // swap_main (second call) -> focus_pane succeeds
+        err_out("No matching window for expression: id:210"), // swap_main (second call) -> action fails
+        err_out("remote control disabled"),                   // unrelated error stays CommandFailed
+    ]);
+    let port = KittyCliPort::with_runner("/tmp/tony.sock", "kitty", runner);
+
+    assert!(matches!(
+        port.focus_workspace(101),
+        Err(KittyError::NotFound {
+            kind: "workspace",
+            id: 101
+        })
+    ));
+    assert!(matches!(
+        port.focus_pane(202),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 202
+        })
+    ));
+    assert!(matches!(
+        port.close_pane(203),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 203
+        })
+    ));
+    assert!(matches!(
+        port.close_workspace(104),
+        Err(KittyError::NotFound {
+            kind: "workspace",
+            id: 104
+        })
+    ));
+    assert!(matches!(
+        port.rename_workspace(105, "new"),
+        Err(KittyError::NotFound {
+            kind: "workspace",
+            id: 105
+        })
+    ));
+    assert!(matches!(
+        port.rename_pane(205, "new"),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 205
+        })
+    ));
+    assert!(matches!(
+        port.set_split_bias(206, 70),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 206
+        })
+    ));
+    assert!(matches!(
+        port.set_split_bias(207, 70),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 207
+        })
+    ));
+    assert!(matches!(
+        port.toggle_stack(208),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 208
+        })
+    ));
+    assert!(matches!(
+        port.swap_main(209),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 209
+        })
+    ));
+    assert!(matches!(
+        port.swap_main(210),
+        Err(KittyError::NotFound {
+            kind: "pane",
+            id: 210
+        })
+    ));
+    assert!(matches!(
+        port.focus_pane(999),
+        Err(KittyError::CommandFailed { .. })
+    ));
 }

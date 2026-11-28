@@ -5,6 +5,23 @@ use serde::{Deserialize, Serialize};
 use crate::domain::{LayoutPreset, PaneRole};
 use crate::telemetry::TelemetrySnapshot;
 
+/// Identifies a **Pane** within a specific **Workspace**.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PaneTarget {
+    pub workspace_id: String,
+    pub pane_id: String,
+}
+
+impl PaneTarget {
+    #[must_use]
+    pub fn new(workspace_id: impl Into<String>, pane_id: impl Into<String>) -> Self {
+        Self {
+            workspace_id: workspace_id.into(),
+            pane_id: pane_id.into(),
+        }
+    }
+}
+
 /// Commands sent from `kpm-ui` (or launcher/CLI) to `kpm-daemon` over the local Unix socket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -20,10 +37,6 @@ pub enum DaemonCommand {
         root_dir: PathBuf,
         name: Option<String>,
     },
-    /// Rescans configured seed roots for folder suggestions.
-    RefreshFolderSuggestions,
-    /// Registers a persistent `os-window-dock` Kitty window id to exclude from **Workspace** **Panes**.
-    RegisterChromeWindow { window_id: u64 },
     /// Focuses the target **Pane** inside its **Workspace** via `KittyPort`.
     FocusPane { pane_id: String },
     /// Renames a **Workspace** (updating both its Kitty tab title and persisted state).
@@ -42,24 +55,24 @@ pub enum DaemonCommand {
     },
     /// Renames a **Pane** (updating both its Kitty window title and persisted state).
     RenamePane {
-        workspace_id: String,
-        pane_id: String,
+        #[serde(flatten)]
+        target: PaneTarget,
         title: String,
     },
     /// Moves a **Pane** into the primary ("main") slot of its **Workspace** layout.
     SwapMainPane {
-        workspace_id: String,
-        pane_id: String,
+        #[serde(flatten)]
+        target: PaneTarget,
     },
     /// Toggles `stack` magnification on the **Workspace** containing the target **Pane**.
     ToggleMagnifyPane {
-        workspace_id: String,
-        pane_id: String,
+        #[serde(flatten)]
+        target: PaneTarget,
     },
     /// Closes a **Pane** (prompts via `ConfirmRequired` if an active child process exists unless `force` is true).
     ClosePane {
-        workspace_id: String,
-        pane_id: String,
+        #[serde(flatten)]
+        target: PaneTarget,
         force: bool,
     },
     /// Opens, focuses, or closes the live Resources detail **Pane** in the active **Workspace**.
