@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Tony The Cat
+GenericName=Developer Cockpit
+Comment=Wave-inspired developer workspace cockpit on Kitty
+Exec=tony-the-cat
+Icon=tony-the-cat
+Terminal=false
+Categories=Development;Utility;TerminalEmulator;
+StartupNotify=true
+StartupWMClass=tony-the-cat
+Keywords=terminal;kitty;workspace;cockpit;tony;
