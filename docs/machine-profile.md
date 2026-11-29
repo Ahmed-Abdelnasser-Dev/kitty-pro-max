@@ -1,7 +1,7 @@
 # Machine & Environment Profile
 
 Captured directly from the host system for reference during architecture, design, and testing.
-All components built in `kitty-pro-max` must discover capabilities at runtime through swappable adapters rather than hardcoding to these exact binaries, drivers, or desktop services.
+All components built in `tony-the-cat` must discover capabilities at runtime through swappable adapters rather than hardcoding to these exact binaries, drivers, or desktop services.
 
 ## OS, Kernel & Desktop
 

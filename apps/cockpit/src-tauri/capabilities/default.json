@@ -1,0 +1,9 @@
+{
+  "$schema": "https://gen.tauri.app/schema/capability.json",
+  "identifier": "default",
+  "description": "Default cockpit desktop capabilities",
+  "windows": ["main"],
+  "permissions": [
+    "core:default"
+  ]
+}

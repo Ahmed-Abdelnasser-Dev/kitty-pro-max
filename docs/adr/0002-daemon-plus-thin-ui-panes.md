@@ -1,5 +1,5 @@
 # 0002. Single Daemon with Thin UI Panes
 
-Status: accepted
+Status: superseded by ADR 0003 (Tauri + React Desktop Cockpit)
 
-`kpm-daemon` owns **Workspace** state, system/Docker polling, and all `kitty @` control over a local Unix socket, while thin `kpm-ui` Ratatui clients render the rail, action strip, and telemetry dock. Polling and Kitty state stay in one place instead of duplicating probes across separate UI panes, and chrome restarts never drop **Workspace** or **Pane** state.
+`tony-daemon` (formerly `kpm-daemon`) owned **Workspace** state, system/Docker polling, and all `kitty @` control over a local Unix socket, while thin Ratatui clients rendered the rail, action strip, and telemetry dock. Polling and state stayed in one place instead of duplicating probes across separate UI panes, and chrome restarts never dropped **Workspace** or **Pane** state.

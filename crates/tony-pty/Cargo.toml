@@ -1,0 +1,15 @@
+[package]
+name = "tony-pty"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+tony-core = { path = "../tony-core" }
+portable-pty.workspace = true
+serde.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

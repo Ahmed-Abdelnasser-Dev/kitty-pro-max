@@ -1,43 +1,52 @@
 # Tony The Cat
 
-A fast, mouse-first Rust TUI developer **Cockpit** for Linux (CachyOS / KDE Plasma).
+A Wave-inspired developer **Cockpit** built with Tauri, React, TypeScript, xterm.js, and Rust.
 
 ## Features
 
-- **Vertical Workspace Rail:** Organize projects into persistent named **Workspaces** backed by `workspaces.toml`, with single-click switching, expanded **Pane** trees, right-click context menus, inline rename/folder editing, and active-process close confirmation.
-- **Top Quick-Action Strip:** One-click buttons for `Claude`, `Gemini`, `Codex`, and `Shell` (focuses existing AI sessions or `Shift+Click` to spawn duplicates), paired with `70/30`, `50/50`, and `Focus` layout presets.
-- **Bottom Telemetry Dock & Resources Pane:** Single-line live monitor for CPU, RAM, GPU/VRAM, network throughput, and container status, plus a toggleable Resources detail **Pane** showing top processes and container Start/Stop controls.
-- **Keyboard & Mouse Native:** Every primary action is reachable by mouse click, right-click menu, or global `Ctrl+Alt+...` shortcuts.
-- **Swappable Adapters:** Hardware telemetry (`/proc`, `/sys`, `nvidia-smi`, DRM fallback), container runtimes (`docker` / `podman`), and CLI tools sit behind capability traits and degrade quietly when absent.
+- **Workspace Sidebar**: Create, filter, inline-rename (`F2` or double-click), switch, and remove **Workspaces** (including 0-workspace state) backed by `~/.config/tony-the-cat/workspaces.toml`, with expanded **Pane** trees showing running and attention indicators.
+- **Native Folder Picker**: Browse and pick any project folder via the system file dialog inside the New Workspace modal, alongside auto-detected project suggestions.
+- **Top Bar & Command Palette (`Ctrl+K`)**: Workspace switcher, fuzzy command palette, one-click AI CLI launchers (`Claude`, `Gemini`, `Codex`; `Shift+Click` for a duplicate terminal), `New Pane` menu, `70/30 Split`, `50/50 Split`, and `Focus` layout presets, plus Dark/Light theme toggle.
+- **Cockpit Canvas & Panes**:
+  - **Terminal & Agent Panes**: Embedded `xterm.js` backed by `portable-pty` (`tony-pty`), with active child-process close guards and inline restart controls on exit.
+  - **File Explorer & Text Editor**: Project directory browser paired with a scroll-synchronized editor (`Ctrl+S` save and unsaved-changes close protection).
+  - **System & Containers**: Live CPU, memory, GPU/VRAM, top processes, and Docker container Start/Stop controls.
+  - **Webpage Preview**: Embedded HTTP/HTTPS preview pane with URL validation.
+- **Status Bar**: Live workspace, git branch, CPU, memory, GPU, and Docker summary bar.
+
+## Keyboard Shortcuts
+
+- `Ctrl+K`: Open Command Palette
+- `Ctrl+B`: Toggle Sidebar
+- `Ctrl+Alt+[` / `]`: Previous / Next **Workspace**
+- `Ctrl+Alt+F`: Toggle Focus layout
+- `Ctrl+Alt+R`: Open System & Containers **Pane**
+- `Ctrl+S`: Save active file in Text Editor **Pane**
+- `F2`: Inline rename focused **Workspace** in Sidebar
 
 ## Build & Run
 
-Build all workspace binaries (`tony-the-cat`, `kpm-daemon`, `kpm-ui`):
+Prerequisites: Node.js + `pnpm`, Rust toolchain, and Tauri system dependencies (`webkit2gtk-4.1`, `gtk3`).
 
 ```bash
+cd apps/cockpit && pnpm install && pnpm build
 cargo build --release --workspace
-./target/release/tony-the-cat
+./target/release/tony-the-cat-desktop
 ```
 
-Install binaries and desktop launcher entry (`Tony The Cat`):
+Install binary and desktop entry (`Tony The Cat`):
 
 ```bash
-install -Dm755 target/release/tony-the-cat ~/.local/bin/tony-the-cat
-install -Dm755 target/release/kpm-daemon ~/.local/bin/kpm-daemon
-install -Dm755 target/release/kpm-ui ~/.local/bin/kpm-ui
-~/.local/bin/tony-the-cat --install-desktop
+install -Dm755 target/release/tony-the-cat-desktop ~/.local/bin/tony-the-cat-desktop
+ln -sf ~/.local/bin/tony-the-cat-desktop ~/.local/bin/tony-the-cat
+install -Dm644 assets/tony-the-cat.png ~/.local/share/icons/tony-the-cat-desktop.png
+install -Dm644 assets/tony-the-cat.desktop ~/.local/share/applications/tony-the-cat.desktop
 ```
-
-## Global Shortcuts
-
-- `Ctrl+Alt+1` / `2` / `3`: Focus left rail, top strip, or bottom dock
-- `Ctrl+Alt+[` / `]`: Previous / next **Workspace**
-- `Ctrl+Alt+7` / `5` / `F`: Apply `70/30`, `50/50`, or `Focus` layout
-- `Ctrl+Alt+R`: Toggle the Resources detail **Pane**
 
 ## Verification
 
 ```bash
+cd apps/cockpit && pnpm test -- --run && pnpm build
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
 ```

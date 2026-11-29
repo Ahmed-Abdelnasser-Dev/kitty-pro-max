@@ -1,0 +1,162 @@
+import { invoke } from "@tauri-apps/api/core";
+
+export type AgentKind = "claude" | "gemini" | "codex";
+export type LayoutPreset = "split70_30" | "split50_50" | "focus";
+
+export type PaneKind =
+  | { type: "terminal"; shell_id: string | null }
+  | { type: "agent"; agent: AgentKind }
+  | { type: "files" }
+  | { type: "editor"; file_path: string | null }
+  | { type: "system" }
+  | { type: "webpage"; url: string };
+
+export interface DesktopPane {
+  id: string;
+  title: string;
+  kind: PaneKind;
+  cwd: string | null;
+  running: boolean;
+  needs_attention: boolean;
+}
+
+export interface DesktopWorkspace {
+  id: string;
+  name: string;
+  root_dir: string;
+  git_branch: string | null;
+  layout: LayoutPreset;
+  focused_pane_id: string | null;
+  panes: DesktopPane[];
+}
+
+export interface ShellOption {
+  id: string;
+  name: string;
+  program: string;
+  args: string[];
+  is_default: boolean;
+}
+
+export interface FolderSuggestion {
+  name: string;
+  path: string;
+  source_root: string;
+}
+
+export interface IntegrationItem {
+  id: string;
+  name: string;
+  command: string;
+  available: boolean;
+}
+
+export interface BootstrapSnapshot {
+  workspaces: DesktopWorkspace[];
+  active_workspace_id: string | null;
+  available_shells: ShellOption[];
+  suggested_folders: FolderSuggestion[];
+  integrations: IntegrationItem[];
+}
+
+export interface DirEntryItem {
+  name: string;
+  path: string;
+  is_dir: boolean;
+  size_bytes: number;
+}
+
+export interface ContainerSummary {
+  id: string;
+  name: string;
+  image: string;
+  status: string;
+  state: string;
+}
+
+export type DockerTelemetry =
+  | { status: "off" }
+  | {
+      status: "running";
+      running_count: number;
+      total_count: number;
+      containers: ContainerSummary[];
+    };
+
+export type GpuTelemetry =
+  | { status: "unavailable" }
+  | {
+      status: "available";
+      name: string;
+      utilization_percent: number;
+      vram_used_mib: number;
+      vram_total_mib: number;
+    };
+
+export interface ProcessMetrics {
+  pid: number;
+  name: string;
+  cpu_percent: number;
+  memory_bytes: number;
+}
+
+export interface TelemetrySnapshot {
+  cpu_percent: number;
+  ram_used_bytes: number;
+  ram_total_bytes: number;
+  gpu: GpuTelemetry;
+  net_rx_bytes_per_sec: number;
+  net_tx_bytes_per_sec: number;
+  docker: DockerTelemetry;
+  top_processes: ProcessMetrics[];
+}
+
+export interface OpenPaneResult {
+  snapshot: BootstrapSnapshot;
+  pane_id: string;
+  created: boolean;
+}
+
+export const api = {
+  getBootstrapState: () => invoke<BootstrapSnapshot>("get_bootstrap_state"),
+  ensurePtyStarted: (paneId: string, cols: number, rows: number) =>
+    invoke<boolean>("ensure_pty_started", { paneId, cols, rows }),
+  ptyWrite: (paneId: string, dataB64: string) =>
+    invoke<void>("pty_write", { paneId, dataB64 }),
+  ptyResize: (paneId: string, cols: number, rows: number) =>
+    invoke<void>("pty_resize", { paneId, cols, rows }),
+  ptyHasActiveChild: (paneId: string) =>
+    invoke<boolean>("pty_has_active_child", { paneId }),
+  pickWorkspaceFolder: () => invoke<string | null>("pick_workspace_folder"),
+  createWorkspace: (rootDir: string, name: string | null) =>
+    invoke<BootstrapSnapshot>("create_workspace", { rootDir, name }),
+  switchWorkspace: (workspaceId: string) =>
+    invoke<BootstrapSnapshot>("switch_workspace", { workspaceId }),
+  renameWorkspace: (workspaceId: string, newName: string) =>
+    invoke<BootstrapSnapshot>("rename_workspace", { workspaceId, newName }),
+  removeWorkspace: (workspaceId: string) =>
+    invoke<BootstrapSnapshot>("remove_workspace", { workspaceId }),
+  setWorkspaceLayout: (workspaceId: string, layout: LayoutPreset) =>
+    invoke<BootstrapSnapshot>("set_workspace_layout", { workspaceId, layout }),
+  openPane: (
+    workspaceId: string,
+    kind: PaneKind,
+    forceNew: boolean,
+    title: string | null = null
+  ) => invoke<OpenPaneResult>("open_pane", { workspaceId, kind, forceNew, title }),
+  focusPane: (workspaceId: string, paneId: string) =>
+    invoke<BootstrapSnapshot>("focus_pane", { workspaceId, paneId }),
+  closePane: (workspaceId: string, paneId: string) =>
+    invoke<BootstrapSnapshot>("close_pane", { workspaceId, paneId }),
+  getTelemetry: () => invoke<TelemetrySnapshot>("get_telemetry"),
+  startContainer: (idOrName: string) =>
+    invoke<TelemetrySnapshot>("start_container", { idOrName }),
+  stopContainer: (idOrName: string) =>
+    invoke<TelemetrySnapshot>("stop_container", { idOrName }),
+  listDirEntries: (path: string) => invoke<DirEntryItem[]>("list_dir_entries", { path }),
+  readTextFile: (path: string) => invoke<string>("read_text_file", { path }),
+  writeTextFile: (path: string, content: string) =>
+    invoke<void>("write_text_file", { path, content }),
+  launchIntegration: (toolId: string, cwd: string | null) =>
+    invoke<void>("launch_integration", { toolId, cwd }),
+};

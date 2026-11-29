@@ -1,6 +1,6 @@
-# kitty-pro-max
+# tony-the-cat
 
-Wave-inspired workspace, TUI cockpit, and developer utility suite built around Kitty on CachyOS (KDE Plasma / Wayland).
+Wave-inspired desktop developer **Cockpit** (`Tony The Cat`) built with Tauri, React, and Rust (`tony-core`, `tony-daemon`, `tony-pty`) for Linux (CachyOS / KDE Plasma / Wayland).
 
 ## Working principles
 
@@ -20,7 +20,7 @@ Wave-inspired workspace, TUI cockpit, and developer utility suite built around K
 
 ### Issue tracker
 
-GitHub issues in `Ahmed-Abdelnasser-Dev/kitty-pro-max` via `gh`. See `docs/agents/issue-tracker.md`.
+GitHub issues in `Ahmed-Abdelnasser-Dev/tony-the-cat` via `gh`. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
