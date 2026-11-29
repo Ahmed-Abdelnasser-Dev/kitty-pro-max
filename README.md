@@ -30,7 +30,8 @@ Prerequisites: Node.js + `pnpm`, Rust toolchain, and Tauri system dependencies (
 
 ```bash
 cd apps/cockpit && pnpm install && pnpm build
-cargo build --release --workspace
+cd ../..
+cargo build --release -p tony-the-cat-desktop --features custom-protocol
 ./target/release/tony-the-cat-desktop
 ```
 

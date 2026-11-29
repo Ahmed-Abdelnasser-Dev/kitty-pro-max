@@ -47,6 +47,7 @@ Instead of bouncing across separate terminal windows, horizontal tabs, AI CLI wi
 
 ```bash
 cd apps/cockpit && pnpm build
-cargo build --release --workspace
+cd ../..
+cargo build --release -p tony-the-cat-desktop --features custom-protocol
 ./target/release/tony-the-cat-desktop
 ```
