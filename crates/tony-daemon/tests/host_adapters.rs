@@ -8,11 +8,15 @@ use std::sync::Arc;
 
 use tony_core::{
     AdapterError, CommandOutput, ContainerProvider, ContainerState, DockerTelemetry,
-    FakeToolResolver, GpuTelemetry, HostAdapters, ProcessRunner,
+    FakeToolResolver, GpuTelemetry, ProcessRunner,
 };
+#[cfg(target_os = "linux")]
+use tony_core::HostAdapters;
 use tony_daemon::adapters::{
-    DockerCliAdapter, GpuProbe, LinuxGpuProbe, LinuxHostAdapters, ProcTelemetryProvider,
+    DockerCliAdapter, GpuProbe, LinuxGpuProbe, ProcTelemetryProvider,
 };
+#[cfg(target_os = "linux")]
+use tony_daemon::adapters::LinuxHostAdapters;
 use tempfile::TempDir;
 
 struct ScriptedRunner {
