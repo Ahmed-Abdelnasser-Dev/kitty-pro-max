@@ -5,7 +5,7 @@ Status: approved (grilling session, all recommendations accepted)
 
 ## Intent
 
-Ship **Tony The Cat** (the Tauri **Cockpit**) on Windows with the same core experience as Linux: terminal and agent **Panes** over ConPTY, file explorer, editor, system monitor, and webpage preview. Verification happens on a real Windows 11 VM running on the CachyOS host that both the user (virt-manager / SPICE) and Claude (SSH + `virsh screenshot`) can drive. The VM scripts are written so a future "launch VM" **Cockpit** action can reuse them.
+Ship **Tony The Cat** (the Tauri **Cockpit**) on Windows with the same core experience as Linux: terminal and agent **Panes** over ConPTY, file explorer, editor, system monitor, and webpage preview. Windows builds and tests run in GitHub Actions on `windows-latest`; the user hand-tests the artifacts on their dual-boot Windows 11. (Revised 2026-11-30: the local Windows VM, D9-D13, is deferred until this work is complete.)
 
 ## Goals
 
@@ -14,7 +14,7 @@ Ship **Tony The Cat** (the Tauri **Cockpit**) on Windows with the same core expe
 - Windows telemetry for CPU, RAM, network, and top processes via the `sysinfo` crate; GPU via `nvidia-smi` when present, else `Unavailable`; Docker via the existing CLI adapter.
 - Default shell on Windows: pwsh 7, else Windows PowerShell, else cmd. Git Bash selectable, never default.
 - Agent CLIs installed via npm/pnpm/bun (`claude.cmd`, `codex.cmd`) resolve on Windows.
-- A reproducible Windows 11 VM: one script creates it unattended, one script provisions toolchains, one helper script syncs/builds/runs/screenshots.
+- External URLs open via `tauri-plugin-opener`, never `cmd /C start` (which treats `&` as a command separator).
 
 ## Non-goals
 
@@ -69,11 +69,12 @@ Verification environment:
 | D6 | Tool resolver: home from `HOME` else `USERPROFILE`; on Windows honor `PATHEXT`; extra dirs `%APPDATA%\npm`, `%LOCALAPPDATA%\pnpm`, `%USERPROFILE%\.bun\bin`, `%USERPROFILE%\.cargo\bin`. |
 | D7 | Unsigned; SmartScreen accepted. Signing gets a stub ticket. No auto-update. |
 | D8 | Linux bundling unchanged: Windows bundle settings live in `apps/cockpit/src-tauri/tauri.windows.conf.json` (Tauri v2 platform config merge); base `tauri.conf.json` keeps `bundle.active: false`. |
-| D9 | VM: Windows 11 Enterprise Evaluation ISO (user downloads it; Microsoft gates the link behind a form), unattended install via `autounattend.xml`, libvirt `qemu:///system`, name `tony-win11`, 8 vCPU, 12 GB RAM, 100 GB thin qcow2 in `/var/lib/libvirt/images/`, UEFI + Secure Boot + swtpm TPM 2.0, virtio disk/net, SPICE display. |
-| D10 | VM access: OpenSSH Server in guest, local user `tony`, key auth with a dedicated host key `~/.ssh/tony-win-vm`, default SSH shell pwsh. |
-| D11 | Code sync: `tar` the working tree (excluding `target/`, `node_modules/`, `.git/`, `dist/`) over SSH into `C:\src\tony-the-cat`; guest builds on its own disk. |
-| D12 | Guest toolchain via winget: Git, PowerShell 7, Rustup (stable-x86_64-pc-windows-msvc), VS 2022 Build Tools with C++ workload, Node LTS, pnpm (via corepack), WebView2 runtime (present on Win11). |
-| D13 | Scripts live in `scripts/win-vm/`. "Launch VM" Cockpit action recorded in `docs/feature-ideas.md` only. |
+| D9 (deferred) | VM: Windows 11 Enterprise Evaluation ISO (user downloads it; Microsoft gates the link behind a form), unattended install via `autounattend.xml`, libvirt `qemu:///system`, name `tony-win11`, 8 vCPU, 12 GB RAM, 100 GB thin qcow2 in `/var/lib/libvirt/images/`, UEFI + Secure Boot + swtpm TPM 2.0, virtio disk/net, SPICE display. |
+| D10 (deferred) | VM access: OpenSSH Server in guest, local user `tony`, key auth with a dedicated host key `~/.ssh/tony-win-vm`, default SSH shell pwsh. |
+| D11 (deferred) | Code sync: `tar` the working tree (excluding `target/`, `node_modules/`, `.git/`, `dist/`) over SSH into `C:\src\tony-the-cat`; guest builds on its own disk. |
+| D12 (deferred) | Guest toolchain via winget: Git, PowerShell 7, Rustup (stable-x86_64-pc-windows-msvc), VS 2022 Build Tools with C++ workload, Node LTS, pnpm (via corepack), WebView2 runtime (present on Win11). |
+| D13 (deferred) | Scripts live in `scripts/win-vm/`. "Launch VM" Cockpit action recorded in `docs/feature-ideas.md` only. |
+| D15 | Windows verification is CI (`ci.yml` matrix from the first Windows task onward) plus the user's manual checklist on dual-boot Windows. Local cross-compiling from CachyOS is not used: Rust comes from pacman (no rustup Windows std), `nsis` is AUR-only, and Tauri's Linux-to-Windows bundling is experimental. |
 | D14 | Tickets are GitHub issues labeled `ready-for-agent` (or `ready-for-human` for steps needing sudo / GUI / ISO download). |
 
 ## Left to the builder
