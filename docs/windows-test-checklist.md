@@ -4,7 +4,7 @@ Run this on the dual-boot Windows 11 against a CI-built artifact. Tick each item
 
 ## Where to get the build
 
-1. Open the `release.yml` run: https://github.com/Ahmed-Abdelnasser-Dev/tony-the-cat/actions/runs/46409126430
+1. Open the `release.yml` run: https://github.com/Ahmed-Abdelnasser-Dev/tony-the-cat/actions/runs/46413611419
 2. Download the artifact `tony-the-cat-windows` and unzip it. It contains `TonyTheCat_<version>_x64-setup.exe` and `TonyTheCat_<version>_x64_portable.zip`.
 3. The binaries are unsigned. If SmartScreen blocks the first run, click **More info**, then **Run anyway**.
 
