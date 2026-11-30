@@ -73,7 +73,7 @@ pub fn detect_available_shells(resolver: &dyn ToolResolver) -> Vec<ShellOption> 
         };
         let is_default = match default_basename.as_deref() {
             Some(def) => def == *id || def.trim_end_matches(".exe") == *id,
-            None => out.is_empty(),
+            None => is_fallback_default(id, &out),
         };
         out.push(ShellOption {
             id: (*id).to_string(),
@@ -105,6 +105,19 @@ pub fn detect_available_shells(resolver: &dyn ToolResolver) -> Vec<ShellOption> 
     }
 
     out
+}
+
+/// Picks the default shell when `SHELL` is unset: the first candidate found.
+/// On Windows Git Bash is listed but never chosen implicitly, so a bare
+/// `bash.exe` does not outrank Command Prompt (order: pwsh, powershell, cmd).
+#[cfg(windows)]
+fn is_fallback_default(id: &str, found: &[ShellOption]) -> bool {
+    id != "bash" && !found.iter().any(|s| s.is_default)
+}
+
+#[cfg(not(windows))]
+fn is_fallback_default(_id: &str, found: &[ShellOption]) -> bool {
+    found.is_empty()
 }
 
 const MAX_BACKLOG_BYTES: usize = 128 * 1024;
