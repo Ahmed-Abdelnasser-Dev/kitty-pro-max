@@ -111,7 +111,7 @@ impl SystemToolResolver {
         extra
     }
 
-    /// `PATHEXT` extensions (with leading dot), in order; default `.COM;.EXE;.BAT;.CMD`.
+    /// `PATHEXT` extensions (with leading dot, lowercased: NTFS lookup is case-insensitive), in order; default `.COM;.EXE;.BAT;.CMD`.
     #[cfg(windows)]
     fn path_exts(&self) -> Vec<String> {
         let raw = self
@@ -121,7 +121,7 @@ impl SystemToolResolver {
         raw.split(';')
             .map(str::trim)
             .filter(|e| !e.is_empty())
-            .map(ToString::to_string)
+            .map(str::to_ascii_lowercase)
             .collect()
     }
 
