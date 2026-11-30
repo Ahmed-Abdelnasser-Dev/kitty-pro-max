@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowUp, ExternalLink, FileCode2, Folder, RefreshCw, Save, X } from "lucide-react";
+import { isRoot, parentDir } from "../lib/paths";
 import { api, type DirEntryItem, type TelemetrySnapshot } from "../types";
 
 function formatSize(bytes: number): string {
@@ -41,13 +42,11 @@ export function FileExplorerView({
     void load(currentDir);
   }, [currentDir, load]);
 
-  const atRoot = currentDir === "/";
+  const atRoot = isRoot(currentDir);
 
   const goUp = () => {
-    if (atRoot) return;
-    const idx = currentDir.lastIndexOf("/");
-    if (idx > 0) setCurrentDir(currentDir.slice(0, idx));
-    else if (idx === 0) setCurrentDir("/");
+    const parent = parentDir(currentDir);
+    if (parent !== null) setCurrentDir(parent);
   };
 
   return (

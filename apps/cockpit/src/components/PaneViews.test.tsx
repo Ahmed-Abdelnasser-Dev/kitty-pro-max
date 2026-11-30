@@ -1,6 +1,6 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   FileExplorerView,
   SystemView,
@@ -27,6 +27,10 @@ vi.mock("../types", async (importOriginal) => {
 });
 
 describe("PaneViews", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("FileExplorerView disables Parent folder at / and renders empty folder state", async () => {
     vi.mocked(api.listDirEntries).mockResolvedValueOnce([]);
     render(<FileExplorerView rootDir="/" onOpenFile={vi.fn()} />);
@@ -34,6 +38,26 @@ describe("PaneViews", () => {
     expect(screen.getByRole("button", { name: "Parent folder" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "Refresh folder" })).toBeInTheDocument();
     expect(await screen.findByText("Empty folder")).toBeInTheDocument();
+  });
+
+  it("FileExplorerView disables Parent folder at a Windows drive root and UNC share root", async () => {
+    vi.mocked(api.listDirEntries).mockResolvedValue([]);
+    const { unmount } = render(<FileExplorerView rootDir={"C:\\"} onOpenFile={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Parent folder" })).toBeDisabled();
+    unmount();
+
+    render(<FileExplorerView rootDir={"\\\\srv\\share"} onOpenFile={vi.fn()} />);
+    expect(screen.getByRole("button", { name: "Parent folder" })).toBeDisabled();
+  });
+
+  it("FileExplorerView goes up from a Windows path to the drive root", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.listDirEntries).mockResolvedValue([]);
+    render(<FileExplorerView rootDir={"C:\\Users"} onOpenFile={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "Parent folder" }));
+    expect(api.listDirEntries).toHaveBeenLastCalledWith("C:\\");
+    expect(screen.getByRole("button", { name: "Parent folder" })).toBeDisabled();
   });
 
   it("TextEditorView exposes aria-label, tracks dirty edits, and resets dirty on Save", async () => {
