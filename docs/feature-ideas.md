@@ -313,6 +313,9 @@ Ideas not yet promoted to numbered features. Promote with an ID when they gain a
 **Dev tooling**
 - `.env` viewer with secret masking, test runner Pane, HTTP and database clients, logs Pane that tails files, SSH and dev-container Workspaces.
 
+**Emulators and virtual machines**
+- Launch Android and iOS emulators from a **Cockpit** action. Companion idea: a "Launch Windows VM" action that starts a local Windows 11 VM (KVM/libvirt) for testing Windows builds. The VM provisioning scripts (`scripts/win-vm/`) are deferred, tracked as issues #9 to #11; Windows builds are verified in CI and by hand (`docs/windows-test-checklist.md`) until then.
+
 **Workspace management**
 - Groups, pinning, reordering, archiving; templates; per-Workspace startup script and environment; notes or TODO scratchpad; recent projects and directory scan import; notification center.
 
