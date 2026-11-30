@@ -361,7 +361,10 @@ impl PtyRegistry {
 fn windows_pid_has_children(pid: u32) -> bool {
     use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
-    let mut system = System::new();
+    let Ok(mut system) = System::new() else {
+        // Cannot inspect processes: stay on the safe side and ask for confirmation.
+        return true;
+    };
     system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
     let parent = Pid::from_u32(pid);
     system.processes().values().any(|p| {
