@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, ExternalLink, FileCode2, Folder, RefreshCw, Save, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, ExternalLink, FileCode2, Folder, RefreshCw, Save, X } from "lucide-react";
 import { isRoot, parentDir } from "../lib/paths";
 import { api, type DirEntryItem, type TelemetrySnapshot } from "../types";
 
@@ -628,24 +628,6 @@ export function SystemView({
   );
 }
 
-function encodeBase64Url(str: string): string {
-  return btoa(unescape(encodeURIComponent(str)))
-    .replace(/\+/g, "-")
-    .replace(/\//g, "_")
-    .replace(/=+$/, "");
-}
-
-function toProxyUrl(proxyOrigin: string | null, targetUrl: string): string {
-  if (!proxyOrigin) return targetUrl;
-  try {
-    const parsed = new URL(targetUrl);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return targetUrl;
-    return `${proxyOrigin}/__p/${encodeBase64Url(parsed.origin)}${parsed.pathname}${parsed.search}${parsed.hash}`;
-  } catch {
-    return targetUrl;
-  }
-}
-
 function normalizeWebUrl(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
@@ -659,51 +641,106 @@ function normalizeWebUrl(raw: string): string | null {
   return `${isLocal ? "http" : "https"}://${trimmed}`;
 }
 
+/** Native webviews draw above all HTML, so hide them while these are open. */
+const COVERING_OVERLAY_SELECTOR = '[aria-modal="true"], [role="menu"]';
+
 export function WebpageView({
+  paneId,
   initialUrl,
   onNavigate,
 }: {
+  paneId: string;
   initialUrl: string;
   onNavigate?: (url: string) => void;
 }) {
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [activeUrl, setActiveUrl] = useState(initialUrl);
   const [urlError, setUrlError] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
-  const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
-  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  // URL the webview is created with; later navigation happens inside the webview.
+  const createUrlRef = useRef(initialUrl);
 
   useEffect(() => {
-    setUrlInput(initialUrl);
-    setActiveUrl(initialUrl);
+    if (document.activeElement !== inputRef.current) {
+      setUrlInput((current) => (current === initialUrl ? current : initialUrl));
+    }
   }, [initialUrl]);
 
+  // Follow navigation happening inside this pane's webview (links, redirects).
   useEffect(() => {
+    let unlisten: (() => void) | undefined;
     let cancelled = false;
-    api
-      .getWebProxyOrigin()
-      .then((origin) => {
-        if (!cancelled && origin) {
-          setProxyOrigin(origin);
-        }
+    void api
+      .onBrowserNavigated((payload) => {
+        if (payload.pane_id !== paneId) return;
+        setLoading(payload.loading);
+        setActiveUrl(payload.url);
+        if (document.activeElement !== inputRef.current) setUrlInput(payload.url);
+      })
+      .then((fn) => {
+        if (cancelled) fn();
+        else unlisten = fn;
       })
       .catch(() => {});
     return () => {
       cancelled = true;
+      unlisten?.();
     };
-  }, []);
+  }, [paneId]);
 
+  // Keep the native webview glued to the placeholder: position, size, and
+  // visibility (hidden while a modal/menu would be drawn underneath it).
   useEffect(() => {
-    const onMessage = (event: MessageEvent) => {
-      if (proxyOrigin && event.origin !== proxyOrigin) return;
-      const data = event.data as { type?: string; url?: string } | null;
-      if (data?.type !== "tony-webpage-nav" || typeof data.url !== "string") return;
-      if (event.source !== frameRef.current?.contentWindow) return;
-      setUrlInput(data.url);
+    const host = hostRef.current;
+    if (!host) return;
+    let frame = 0;
+    let disposed = false;
+    let shown = false;
+    let lastKey = "";
+    // Serialize native calls so a slow create never lands after a newer move.
+    let queue: Promise<unknown> = Promise.resolve();
+    const enqueue = (call: () => Promise<unknown>) => {
+      queue = queue.then(call).catch((err) => {
+        if (!disposed) setLoadError(String(err));
+      });
     };
-    window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
-  }, [proxyOrigin]);
+
+    const tick = () => {
+      if (disposed) return;
+      const r = host.getBoundingClientRect();
+      const covered = document.querySelector(COVERING_OVERLAY_SELECTOR) !== null;
+      const visible = !covered && r.width >= 2 && r.height >= 2;
+      if (!visible) {
+        if (shown) {
+          shown = false;
+          lastKey = "";
+          enqueue(() => api.browserHide(paneId));
+        }
+      } else {
+        const bounds = { x: r.left, y: r.top, width: r.width, height: r.height };
+        const key = `${bounds.x}:${bounds.y}:${bounds.width}:${bounds.height}`;
+        if (!shown) {
+          shown = true;
+          lastKey = key;
+          enqueue(() => api.browserShow(paneId, createUrlRef.current, bounds));
+        } else if (key !== lastKey) {
+          lastKey = key;
+          enqueue(() => api.browserSetBounds(paneId, bounds));
+        }
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    tick();
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(frame);
+      void queue.then(() => api.browserHide(paneId)).catch(() => {});
+    };
+  }, [paneId]);
 
   const navigate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -718,32 +755,50 @@ export function WebpageView({
       return;
     }
     setUrlError(null);
+    setLoadError(null);
     setUrlInput(normalized);
     setActiveUrl(normalized);
-    setReloadNonce((n) => n + 1);
+    createUrlRef.current = normalized;
+    inputRef.current?.blur();
+    void api.browserNavigate(paneId, normalized).catch((err) => setLoadError(String(err)));
     onNavigate?.(normalized);
   };
 
-  const frameSrc = toProxyUrl(proxyOrigin, activeUrl);
+  const navButton = (label: string, icon: React.ReactNode, action: () => Promise<void>) => (
+    <button
+      type="button"
+      onClick={() => void action().catch((err) => setLoadError(String(err)))}
+      aria-label={label}
+      title={label}
+      className="flex min-h-[26px] min-w-[26px] items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--color-bg-hover)]"
+      style={{ color: "var(--color-text-muted)" }}
+    >
+      {icon}
+    </button>
+  );
+
+  const alertText = urlError ?? loadError;
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
       <form
         onSubmit={navigate}
-        className="flex items-center gap-2 px-3 py-1.5"
+        className="flex items-center gap-1 px-3 py-1.5"
         style={{ borderBottom: "1px solid var(--color-border-subtle)" }}
       >
-        <button
-          type="button"
-          onClick={() => setReloadNonce((n) => n + 1)}
-          aria-label="Reload page"
-          title="Reload page"
-          className="flex min-h-[26px] min-w-[26px] items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--color-bg-hover)]"
-          style={{ color: "var(--color-text-muted)" }}
-        >
-          <RefreshCw size={13} aria-hidden="true" />
-        </button>
+        {navButton("Back", <ArrowLeft size={13} aria-hidden="true" />, () =>
+          api.browserGoBack(paneId)
+        )}
+        {navButton("Forward", <ArrowRight size={13} aria-hidden="true" />, () =>
+          api.browserGoForward(paneId)
+        )}
+        {navButton(
+          "Reload page",
+          <RefreshCw size={13} aria-hidden="true" className={loading ? "animate-spin" : ""} />,
+          () => api.browserReload(paneId)
+        )}
         <input
+          ref={inputRef}
           type="text"
           aria-label="Page URL"
           aria-invalid={urlError ? "true" : undefined}
@@ -753,7 +808,7 @@ export function WebpageView({
             if (urlError) setUrlError(null);
           }}
           placeholder="http://localhost:5173"
-          className="h-[28px] flex-1 rounded-[6px] px-2.5 py-1 text-[12px] outline-none select-text"
+          className="ml-1 h-[28px] flex-1 rounded-[6px] px-2.5 py-1 text-[12px] outline-none select-text"
           style={{
             background: "var(--color-bg-canvas)",
             border: `1px solid ${
@@ -762,18 +817,11 @@ export function WebpageView({
             color: "var(--color-text-primary)",
           }}
         />
-        <button
-          type="button"
-          onClick={() => void api.openExternalUrl(activeUrl).catch(() => {})}
-          aria-label="Open in external browser"
-          title="Open in external browser"
-          className="flex min-h-[26px] min-w-[26px] items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--color-bg-hover)]"
-          style={{ color: "var(--color-text-muted)" }}
-        >
-          <ExternalLink size={13} aria-hidden="true" />
-        </button>
+        {navButton("Open in external browser", <ExternalLink size={13} aria-hidden="true" />, () =>
+          api.openExternalUrl(activeUrl)
+        )}
       </form>
-      {urlError && (
+      {alertText && (
         <div
           role="alert"
           className="px-3 py-1.5 text-[11.5px]"
@@ -783,15 +831,15 @@ export function WebpageView({
             color: "var(--color-status-danger)",
           }}
         >
-          {urlError}
+          {alertText}
         </div>
       )}
-      <iframe
-        ref={frameRef}
-        key={reloadNonce}
-        src={frameSrc}
-        title="Webpage Preview"
-        className="h-full w-full flex-1 border-0 bg-white"
+      {/* Placeholder: the native browser webview is positioned over this box. */}
+      <div
+        ref={hostRef}
+        data-testid="browser-host"
+        className="min-h-0 w-full flex-1"
+        style={{ background: "var(--color-bg-canvas)" }}
       />
     </div>
   );

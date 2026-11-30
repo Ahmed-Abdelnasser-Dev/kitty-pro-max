@@ -1,6 +1,6 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   FileExplorerView,
   SystemView,
@@ -20,7 +20,14 @@ vi.mock("../types", async (importOriginal) => {
       writeTextFile: vi.fn(),
       startContainer: vi.fn(),
       stopContainer: vi.fn(),
-      getWebProxyOrigin: vi.fn().mockResolvedValue(null),
+      browserShow: vi.fn().mockResolvedValue(undefined),
+      browserSetBounds: vi.fn().mockResolvedValue(undefined),
+      browserHide: vi.fn().mockResolvedValue(undefined),
+      browserNavigate: vi.fn().mockResolvedValue(undefined),
+      browserReload: vi.fn().mockResolvedValue(undefined),
+      browserGoBack: vi.fn().mockResolvedValue(undefined),
+      browserGoForward: vi.fn().mockResolvedValue(undefined),
+      onBrowserNavigated: vi.fn().mockResolvedValue(() => {}),
       openExternalUrl: vi.fn().mockResolvedValue(undefined),
     },
   };
@@ -186,38 +193,103 @@ describe("PaneViews", () => {
     expect(screen.getByText(/-- \/ -- GB/)).toBeInTheDocument();
   });
 
-  it("WebpageView provides accessible URL controls and blocks unsafe schemes", async () => {
-    const user = userEvent.setup();
-    render(<WebpageView initialUrl="http://localhost:5173" />);
+  describe("WebpageView (native browser webview)", () => {
+    const rect = { x: 40, y: 80, left: 40, top: 80, width: 600, height: 400, right: 640, bottom: 480 };
 
-    expect(screen.getByRole("button", { name: "Reload page" })).toBeInTheDocument();
-    const urlInput = screen.getByRole("textbox", { name: "Page URL" });
-    await user.clear(urlInput);
-    await user.type(urlInput, "javascript:alert(1){Enter}");
-
-    expect(screen.getByRole("alert")).toHaveTextContent(/Only http:\/\/ or https:\/\/ URLs/i);
-  });
-
-  it("WebpageView routes through desktop proxy when available, normalizes domains, and supports external browser", async () => {
-    const user = userEvent.setup();
-    const onNavigate = vi.fn();
-    vi.mocked(api.getWebProxyOrigin).mockResolvedValueOnce("http://127.0.0.1:43210");
-
-    render(<WebpageView initialUrl="http://localhost:5173" onNavigate={onNavigate} />);
-
-    const frame = await screen.findByTitle("Webpage Preview");
-    await waitFor(() => {
-      expect(frame.getAttribute("src")).toMatch(/^http:\/\/127\.0\.0\.1:43210\/__p\//);
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+        ...rect,
+        toJSON: () => rect,
+      } as DOMRect);
     });
 
-    const urlInput = screen.getByRole("textbox", { name: "Page URL" });
-    await user.clear(urlInput);
-    await user.type(urlInput, "github.com{Enter}");
+    afterEach(() => {
+      vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
+      vi.clearAllMocks();
+    });
 
-    expect(onNavigate).toHaveBeenCalledWith("https://github.com");
-    expect(frame.getAttribute("src")).toMatch(/^http:\/\/127\.0\.0\.1:43210\/__p\//);
+    it("shows the pane's native webview over its placeholder at the initial URL", async () => {
+      render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
 
-    await user.click(screen.getByRole("button", { name: "Open in external browser" }));
-    expect(api.openExternalUrl).toHaveBeenCalledWith("https://github.com");
+      await waitFor(() => {
+        expect(api.browserShow).toHaveBeenCalledWith("pane-7", "http://localhost:5173", {
+          x: 40,
+          y: 80,
+          width: 600,
+          height: 400,
+        });
+      });
+    });
+
+    it("hides the webview while a modal dialog or menu covers the Cockpit, and on unmount", async () => {
+      const { unmount } = render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
+      await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+
+      const dialog = document.createElement("div");
+      dialog.setAttribute("aria-modal", "true");
+      document.body.appendChild(dialog);
+      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7"));
+
+      dialog.remove();
+      await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(2));
+
+      vi.mocked(api.browserHide).mockClear();
+      unmount();
+      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7"));
+    });
+
+    it("blocks unsafe schemes with an accessible alert", async () => {
+      const user = userEvent.setup();
+      render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
+
+      const urlInput = screen.getByRole("textbox", { name: "Page URL" });
+      await user.clear(urlInput);
+      await user.type(urlInput, "javascript:alert(1){Enter}");
+
+      expect(screen.getByRole("alert")).toHaveTextContent(/Only http:\/\/ or https:\/\/ URLs/i);
+      expect(api.browserNavigate).not.toHaveBeenCalled();
+    });
+
+    it("navigates the webview to normalized URLs and drives back, forward, reload and external open", async () => {
+      const user = userEvent.setup();
+      const onNavigate = vi.fn();
+      render(
+        <WebpageView paneId="pane-7" initialUrl="http://localhost:5173" onNavigate={onNavigate} />
+      );
+
+      const urlInput = screen.getByRole("textbox", { name: "Page URL" });
+      await user.clear(urlInput);
+      await user.type(urlInput, "github.com{Enter}");
+      expect(api.browserNavigate).toHaveBeenCalledWith("pane-7", "https://github.com");
+      expect(onNavigate).toHaveBeenCalledWith("https://github.com");
+
+      await user.click(screen.getByRole("button", { name: "Back" }));
+      expect(api.browserGoBack).toHaveBeenCalledWith("pane-7");
+      await user.click(screen.getByRole("button", { name: "Forward" }));
+      expect(api.browserGoForward).toHaveBeenCalledWith("pane-7");
+      await user.click(screen.getByRole("button", { name: "Reload page" }));
+      expect(api.browserReload).toHaveBeenCalledWith("pane-7");
+
+      await user.click(screen.getByRole("button", { name: "Open in external browser" }));
+      expect(api.openExternalUrl).toHaveBeenCalledWith("https://github.com");
+    });
+
+    it("follows in-page navigation reported by its own webview only", async () => {
+      let emit: ((p: { pane_id: string; url: string; loading: boolean }) => void) | undefined;
+      vi.mocked(api.onBrowserNavigated).mockImplementation(async (handler) => {
+        emit = handler;
+        return () => {};
+      });
+      render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
+      await waitFor(() => expect(emit).toBeDefined());
+
+      act(() => emit!({ pane_id: "other", url: "https://example.com/", loading: false }));
+      expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue("http://localhost:5173");
+
+      act(() => emit!({ pane_id: "pane-7", url: "http://localhost:5173/about", loading: false }));
+      expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue(
+        "http://localhost:5173/about"
+      );
+    });
   });
 });

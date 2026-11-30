@@ -19,11 +19,17 @@ tony-daemon = { path = "../../../crates/tony-daemon" }
 tony-pty = { path = "../../../crates/tony-pty" }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
-tauri = { version = "2", features = [] }
+# `unstable` enables multiwebview (`Window::add_child`) for Webpage Panes.
+tauri = { version = "2", features = ["unstable"] }
 tauri-plugin-dialog = "2"
 tauri-plugin-opener = "=2.7.3"
 url.workspace = true
 tokio = { version = "1.54", features = ["full"] }
+
+# Same versions Tauri 2.12 links; used to overlay browser webviews on Linux.
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+webkit2gtk = "2.0"
 
 [dev-dependencies]
 tempfile = "3"
