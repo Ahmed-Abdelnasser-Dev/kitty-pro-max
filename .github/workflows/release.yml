@@ -4,6 +4,13 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    # TEMP: remove before merge
+    branches: [feat/windows-build]
+    # TEMP: remove before merge
+    paths:
+      - .github/workflows/release.yml
+      - scripts/package-windows.ps1
+      - apps/cockpit/src-tauri/tauri.windows.conf.json
 
 jobs:
   windows:
