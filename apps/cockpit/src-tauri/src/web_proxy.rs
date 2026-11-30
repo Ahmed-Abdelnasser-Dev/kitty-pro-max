@@ -5,6 +5,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
+use tony_core::process::background_command;
 
 const PROXY_PREFIX: &str = "/__p/";
 
@@ -383,7 +384,7 @@ async fn fetch_upstream(
     upstream_origin: &str,
     upstream_url: &str,
 ) -> Result<UpstreamResponse, String> {
-    let mut cmd = Command::new("curl");
+    let mut cmd = Command::from(background_command("curl"));
     cmd.args([
         "-sS",
         "-i",

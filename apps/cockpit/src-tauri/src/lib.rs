@@ -1,16 +1,18 @@
 pub mod cockpit;
+pub mod external_url;
 pub mod web_proxy;
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use external_url::validate_external_url;
 use cockpit::{
     BootstrapSnapshot, CockpitManager, DirEntryItem, PaneKind, list_directory, system_tool_resolver,
 };
+use tony_core::process::background_command;
 use tony_core::{HostAdapters, LayoutPreset, TelemetrySnapshot, ToolResolver};
 #[cfg(target_os = "linux")]
 use tony_daemon::adapters::LinuxHostAdapters;
@@ -18,6 +20,7 @@ use tony_daemon::persistence::{WorkspaceConfigStore, default_workspaces_config_p
 use tony_pty::{PtyEvent, PtyRegistry};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{mpsc, oneshot};
 
@@ -294,31 +297,11 @@ fn get_web_proxy_origin(state: State<'_, AppState>) -> String {
 }
 
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    let trimmed = url.trim();
-    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
-        return Err("only http:// or https:// URLs can be opened externally".into());
-    }
-    #[cfg(target_os = "linux")]
-    let mut cmd = {
-        let mut c = Command::new("xdg-open");
-        c.arg(trimmed);
-        c
-    };
-    #[cfg(target_os = "macos")]
-    let mut cmd = {
-        let mut c = Command::new("open");
-        c.arg(trimmed);
-        c
-    };
-    #[cfg(target_os = "windows")]
-    let mut cmd = {
-        let mut c = Command::new("cmd");
-        c.args(["/C", "start", "", trimmed]);
-        c
-    };
-    cmd.spawn().map_err(|e| e.to_string())?;
-    Ok(())
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let url = validate_external_url(&url)?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -375,7 +358,7 @@ fn launch_integration(tool_id: String, cwd: Option<String>) -> Result<(), String
         .resolve_binary(cands)
         .ok_or_else(|| format!("binary not found for {tool_id}"))?;
 
-    let mut cmd = Command::new(bin);
+    let mut cmd = background_command(bin);
     if let Some(dir) = cwd {
         if tool_id == "code" {
             cmd.arg(&dir);
@@ -468,6 +451,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             manager: Mutex::new(manager),
             pty,

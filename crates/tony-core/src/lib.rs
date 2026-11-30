@@ -4,6 +4,7 @@ pub mod fake_kitty;
 pub mod ipc;
 pub mod kitty_cli;
 pub mod kitty_port;
+pub mod process;
 pub mod telemetry;
 pub mod tools;
 

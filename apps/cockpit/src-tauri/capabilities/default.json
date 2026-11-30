@@ -4,6 +4,7 @@
   "description": "Default cockpit desktop capabilities",
   "windows": ["main"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "opener:allow-open-url"
   ]
 }
