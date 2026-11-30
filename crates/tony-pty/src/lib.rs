@@ -203,6 +203,15 @@ impl PtyRegistry {
         let tx = self.tx.clone();
         let sessions = Arc::clone(&self.sessions);
         let backlogs = Arc::clone(&self.backlogs);
+        let exit_slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+
+        #[cfg(windows)]
+        spawn_conpty_exit_watcher(
+            pane_id.clone(),
+            pid,
+            Arc::clone(&sessions),
+            Arc::clone(&exit_slot),
+        )?;
 
         std::thread::Builder::new()
             .name(format!("pty-reader-{pane_id}"))
@@ -226,7 +235,8 @@ impl PtyRegistry {
                     }
                 }
 
-                let exit_code = {
+                let recorded_exit = exit_slot.lock().expect("pty exit slot lock").take();
+                let exit_code = recorded_exit.or_else(|| {
                     let mut map = sessions.lock().expect("pty registry lock");
                     map.remove(&pane_id).and_then(|mut active| {
                         active
@@ -237,7 +247,7 @@ impl PtyRegistry {
                             .map(|status| status.exit_code())
                             .or_else(|| active.child.wait().ok().map(|status| status.exit_code()))
                     })
-                };
+                });
                 let _ = tx.send(PtyEvent::Exited {
                     pane_id,
                     code: exit_code,
@@ -342,6 +352,52 @@ fn linux_pid_has_children(pid: u32) -> bool {
         }
     }
     false
+}
+
+/// ConPTY keeps its output pipe open after the child exits until the pseudo console is closed,
+/// so the reader thread never sees EOF on its own. This watcher notices the child exit, gives
+/// pending output a moment to drain, then drops the session (closing the pseudo console) so the
+/// reader reaches EOF and emits `PtyEvent::Exited`.
+#[cfg(windows)]
+fn spawn_conpty_exit_watcher(
+    pane_id: String,
+    pid: Option<u32>,
+    sessions: Arc<Mutex<HashMap<String, ActivePty>>>,
+    exit_slot: Arc<Mutex<Option<u32>>>,
+) -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    std::thread::Builder::new()
+        .name(format!("pty-exit-watch-{pane_id}"))
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let mut map = sessions.lock().expect("pty registry lock");
+                let Some(active) = map.get_mut(&pane_id) else {
+                    return;
+                };
+                if active.pid != pid {
+                    return;
+                }
+                let Ok(Some(status)) = active.child.try_wait() else {
+                    continue;
+                };
+                *exit_slot.lock().expect("pty exit slot lock") = Some(status.exit_code());
+                drop(map);
+                std::thread::sleep(Duration::from_millis(300));
+                let removed = {
+                    let mut map = sessions.lock().expect("pty registry lock");
+                    match map.get(&pane_id) {
+                        Some(active) if active.pid == pid => map.remove(&pane_id),
+                        _ => None,
+                    }
+                };
+                drop(removed);
+                return;
+            }
+        })
+        .context("spawning PTY exit watcher thread")?;
+    Ok(())
 }
 
 fn append_capped_backlog(buf: &mut Vec<u8>, chunk: &[u8], limit: usize) {
