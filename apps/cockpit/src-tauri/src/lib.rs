@@ -16,6 +16,8 @@ use tony_core::process::background_command;
 use tony_core::{HostAdapters, LayoutPreset, TelemetrySnapshot, ToolResolver};
 #[cfg(target_os = "linux")]
 use tony_daemon::adapters::LinuxHostAdapters;
+#[cfg(windows)]
+use tony_daemon::adapters::WindowsHostAdapters;
 use tony_daemon::persistence::{WorkspaceConfigStore, default_workspaces_config_path};
 use tony_pty::{PtyEvent, PtyRegistry};
 use serde::Serialize;
@@ -24,10 +26,10 @@ use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{mpsc, oneshot};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 struct FallbackHostAdapters;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl HostAdapters for FallbackHostAdapters {
     fn sample_telemetry(&self) -> TelemetrySnapshot {
         TelemetrySnapshot::default()
@@ -449,7 +451,9 @@ pub fn run() {
     let pty = PtyRegistry::new(pty_tx);
     #[cfg(target_os = "linux")]
     let adapters: Arc<dyn HostAdapters> = Arc::new(LinuxHostAdapters::new());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    let adapters: Arc<dyn HostAdapters> = Arc::new(WindowsHostAdapters::new());
+    #[cfg(not(any(target_os = "linux", windows)))]
     let adapters: Arc<dyn HostAdapters> = Arc::new(FallbackHostAdapters);
     let bg_adapters = Arc::clone(&adapters);
     let web_proxy_origin = tauri::async_runtime::block_on(async {

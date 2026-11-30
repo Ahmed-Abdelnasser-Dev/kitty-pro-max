@@ -8,7 +8,7 @@ use tony_core::{HostMetrics, ProcessMetrics, TelemetryProvider};
 
 use crate::adapters::gpu::{GpuProbe, LinuxGpuProbe};
 
-const TOP_PROCESS_LIMIT: usize = 12;
+pub(crate) const TOP_PROCESS_LIMIT: usize = 12;
 const PAGE_SIZE_BYTES: u64 = 4096;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
