@@ -62,7 +62,7 @@ Builds run in GitHub Actions (`.github/workflows/release.yml`, which runs `scrip
 - Manually: Actions > release > Run workflow, or `gh workflow run release.yml`. The `tony-the-cat-windows` artifact on the run holds the installer and portable zip.
 - Release: push a tag such as `git tag v0.1.0 && git push origin v0.1.0`. The workflow also creates a draft GitHub Release with both files attached; review and publish it by hand.
 
-To test a build by hand, follow `docs/windows-test-checklist.md`.
+Step-by-step install, update, and uninstall instructions: `docs/windows-installer.md`. To test a build by hand, follow `docs/windows-test-checklist.md`.
 
 ## Verification
 
