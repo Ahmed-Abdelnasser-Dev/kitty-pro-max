@@ -4,6 +4,14 @@ use tony_core::FakeToolResolver;
 use tony_pty::{PtyEvent, PtyRegistry, PtySpawnConfig, detect_available_shells};
 use tokio::sync::mpsc;
 
+/// Windows ConPTY asks the terminal for its cursor position (`ESC [ 6 n`) and holds back all
+/// output until it gets an answer. xterm.js answers in the real app, so tests answer here.
+fn answer_cursor_position_request(registry: &PtyRegistry, pane_id: &str, data: &[u8]) {
+    if data.windows(4).any(|w| w == b"\x1b[6n") {
+        let _ = registry.write(pane_id, b"\x1b[1;1R");
+    }
+}
+
 #[test]
 fn detects_shells_from_resolver_with_default() {
     let resolver = FakeToolResolver::new()
@@ -49,6 +57,7 @@ async fn spawns_pty_reads_output_resizes_and_closes() {
         match tokio::time::timeout(Duration::from_millis(250), rx.recv()).await {
             Ok(Some(PtyEvent::Output { pane_id, data })) => {
                 assert_eq!(pane_id, "pane-1");
+                answer_cursor_position_request(&registry, "pane-1", &data);
                 collected.push_str(&String::from_utf8_lossy(&data));
                 if collected.contains("pty-ok") && saw_exit {
                     break;
@@ -107,6 +116,7 @@ async fn writes_stdin_to_interactive_pty_and_closes() {
         if let Ok(Some(PtyEvent::Output { data, .. })) =
             tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
         {
+            answer_cursor_position_request(&registry, "pane-io", &data);
             collected.push_str(&String::from_utf8_lossy(&data));
             if collected.contains("hello-cockpit") {
                 break;
