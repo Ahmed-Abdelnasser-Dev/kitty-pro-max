@@ -88,20 +88,24 @@ export type GpuTelemetry =
   | {
       status: "available";
       name: string;
-      utilization_percent: number;
-      vram_used_mib: number;
-      vram_total_mib: number;
+      // Mirrors tony_core::GpuTelemetry; Rust `Option`s arrive as `null`.
+      util_percent: number | null;
+      vram_used_mb: number | null;
+      vram_total_mb: number | null;
+      temp_c?: number | null;
+      power_watts?: number | null;
     };
 
 export interface ProcessMetrics {
   pid: number;
   name: string;
   cpu_percent: number;
-  memory_bytes: number;
+  rss_bytes: number;
 }
 
 export interface TelemetrySnapshot {
-  cpu_percent: number;
+  /** `null` until the host Adapter has two samples to diff (Rust `Option<f32>`). */
+  cpu_percent: number | null;
   ram_used_bytes: number;
   ram_total_bytes: number;
   gpu: GpuTelemetry;

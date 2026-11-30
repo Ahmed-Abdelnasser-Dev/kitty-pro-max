@@ -331,6 +331,11 @@ function formatGiB(bytes: number): string {
   return (bytes / (1024 * 1024 * 1024)).toFixed(1);
 }
 
+/** Formats a Rust `Option` number, showing `--` when the value is unknown. */
+function formatOptional(value: number | null | undefined, digits: number, divisor = 1): string {
+  return value == null ? "--" : (value / divisor).toFixed(digits);
+}
+
 function usageLevel(percent: number): { label: string; color: string } {
   if (percent >= 90) {
     return { label: "Critical", color: "var(--color-status-danger)" };
@@ -377,8 +382,12 @@ export function SystemView({
     }
   };
 
-  const cpuPct = Math.min(100, Math.max(0, telemetry.cpu_percent));
-  const cpuLevel = usageLevel(cpuPct);
+  const cpuPct =
+    telemetry.cpu_percent === null ? null : Math.min(100, Math.max(0, telemetry.cpu_percent));
+  const cpuLevel =
+    cpuPct === null
+      ? { label: "Sampling", color: "var(--color-text-muted)" }
+      : usageLevel(cpuPct);
   const ramPct =
     telemetry.ram_total_bytes > 0
       ? Math.min(100, (telemetry.ram_used_bytes / telemetry.ram_total_bytes) * 100)
@@ -400,7 +409,7 @@ export function SystemView({
             <span style={{ color: cpuLevel.color }}>{cpuLevel.label}</span>
           </div>
           <div className="mt-0.5 text-[18px] font-semibold tabular-nums">
-            {cpuPct.toFixed(0)}%
+            {cpuPct === null ? "--" : cpuPct.toFixed(0)}%
           </div>
           <div
             className="mt-2 h-1.5 w-full overflow-hidden rounded-full"
@@ -408,7 +417,7 @@ export function SystemView({
           >
             <div
               className="h-full rounded-full transition-[width] duration-200"
-              style={{ width: `${cpuPct}%`, background: cpuLevel.color }}
+              style={{ width: `${cpuPct ?? 0}%`, background: cpuLevel.color }}
             />
           </div>
         </div>
@@ -454,11 +463,11 @@ export function SystemView({
           {telemetry.gpu.status === "available" ? (
             <>
               <div className="mt-0.5 text-[18px] font-semibold tabular-nums">
-                {telemetry.gpu.utilization_percent}%
+                {formatOptional(telemetry.gpu.util_percent, 0)}%
               </div>
               <div className="truncate text-[11px] tabular-nums" style={{ color: "var(--color-text-muted)" }}>
-                {(telemetry.gpu.vram_used_mib / 1024).toFixed(1)} /{" "}
-                {(telemetry.gpu.vram_total_mib / 1024).toFixed(1)} GB
+                {formatOptional(telemetry.gpu.vram_used_mb, 1, 1024)} /{" "}
+                {formatOptional(telemetry.gpu.vram_total_mb, 1, 1024)} GB
               </div>
             </>
           ) : (
@@ -608,7 +617,7 @@ export function SystemView({
                   {p.cpu_percent.toFixed(1)}%
                 </span>
                 <span className="w-16 text-right" style={{ color: "var(--color-text-muted)" }}>
-                  {(p.memory_bytes / (1024 * 1024)).toFixed(0)} MB
+                  {(p.rss_bytes / (1024 * 1024)).toFixed(0)} MB
                 </span>
               </div>
             ))}

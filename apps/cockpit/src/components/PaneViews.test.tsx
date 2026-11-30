@@ -103,7 +103,7 @@ describe("PaneViews", () => {
         ],
       },
       top_processes: [
-        { pid: 42, name: "cargo", cpu_percent: 55.2, memory_bytes: 512 * 1024 * 1024 },
+        { pid: 42, name: "cargo", cpu_percent: 55.2, rss_bytes: 512 * 1024 * 1024 },
       ],
     };
 
@@ -115,11 +115,75 @@ describe("PaneViews", () => {
     expect(screen.getByText("High")).toBeInTheDocument();
     expect(screen.getByText("PID")).toBeInTheDocument();
     expect(screen.getByText("Process")).toBeInTheDocument();
+    expect(screen.getByText("512 MB")).toBeInTheDocument();
 
     const stopBtn = screen.getByRole("button", { name: "Stop api-db" });
     await user.click(stopBtn);
     expect(screen.getByRole("button", { name: /Stopping api-db/i })).toBeDisabled();
     resolveStop?.(telemetry);
+  });
+
+  it("SystemView shows a sampling placeholder instead of 0% when CPU usage is not sampled yet", () => {
+    const telemetry: TelemetrySnapshot = {
+      cpu_percent: null,
+      ram_used_bytes: 0,
+      ram_total_bytes: 0,
+      gpu: { status: "unavailable" },
+      net_rx_bytes_per_sec: 0,
+      net_tx_bytes_per_sec: 0,
+      docker: { status: "off" },
+      top_processes: [],
+    };
+
+    render(<SystemView telemetry={telemetry} onTelemetryUpdate={vi.fn()} />);
+    expect(screen.getByText("Sampling")).toBeInTheDocument();
+    expect(screen.getByText("--%")).toBeInTheDocument();
+  });
+
+  it("SystemView renders GPU metrics from the Rust wire format, including unknown values", () => {
+    const base: TelemetrySnapshot = {
+      cpu_percent: 10,
+      ram_used_bytes: 0,
+      ram_total_bytes: 0,
+      gpu: {
+        status: "available",
+        name: "RTX",
+        util_percent: 42,
+        vram_used_mb: 2048,
+        vram_total_mb: 8192,
+        temp_c: null,
+        power_watts: null,
+      },
+      net_rx_bytes_per_sec: 0,
+      net_tx_bytes_per_sec: 0,
+      docker: { status: "off" },
+      top_processes: [],
+    };
+
+    const { unmount } = render(<SystemView telemetry={base} onTelemetryUpdate={vi.fn()} />);
+    expect(screen.getByText("42%")).toBeInTheDocument();
+    expect(screen.getByText(/2\.0 \/ 8\.0 GB/)).toBeInTheDocument();
+    unmount();
+
+    render(
+      <SystemView
+        telemetry={{
+          ...base,
+          gpu: {
+            status: "available",
+            name: "Intel",
+            util_percent: null,
+            vram_used_mb: null,
+            vram_total_mb: null,
+            temp_c: null,
+            power_watts: null,
+          },
+        }}
+        onTelemetryUpdate={vi.fn()}
+      />
+    );
+    expect(screen.getByText("--%")).toBeInTheDocument();
+    expect(screen.getByText(/-- \/ -- GB/)).toBeInTheDocument();
   });
 
   it("WebpageView provides accessible URL controls and blocks unsafe schemes", async () => {

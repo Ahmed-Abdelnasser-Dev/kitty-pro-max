@@ -21,9 +21,9 @@ const sampleTelemetry: TelemetrySnapshot = {
   gpu: {
     status: "available",
     name: "RTX",
-    utilization_percent: 45,
-    vram_used_mib: 2048,
-    vram_total_mib: 8192,
+    util_percent: 45,
+    vram_used_mb: 2048,
+    vram_total_mb: 8192,
   },
   net_rx_bytes_per_sec: 0,
   net_tx_bytes_per_sec: 0,
@@ -69,5 +69,17 @@ describe("StatusBar", () => {
 
     await user.click(screen.getByRole("button", { name: /Docker status/i }));
     expect(onOpenSystem).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders a placeholder when CPU usage has no sample yet (first Windows sample)", () => {
+    render(
+      <StatusBar
+        workspace={sampleWorkspace}
+        telemetry={{ ...sampleTelemetry, cpu_percent: null }}
+        onOpenSystem={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText(/--% · 8\.0 GB/)).toBeInTheDocument();
   });
 });
