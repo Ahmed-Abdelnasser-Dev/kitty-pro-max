@@ -20,6 +20,8 @@ vi.mock("../types", async (importOriginal) => {
       writeTextFile: vi.fn(),
       startContainer: vi.fn(),
       stopContainer: vi.fn(),
+      getWebProxyOrigin: vi.fn().mockResolvedValue(null),
+      openExternalUrl: vi.fn().mockResolvedValue(undefined),
     },
   };
 });
@@ -106,5 +108,28 @@ describe("PaneViews", () => {
     await user.type(urlInput, "javascript:alert(1){Enter}");
 
     expect(screen.getByRole("alert")).toHaveTextContent(/Only http:\/\/ or https:\/\/ URLs/i);
+  });
+
+  it("WebpageView routes through desktop proxy when available, normalizes domains, and supports external browser", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    vi.mocked(api.getWebProxyOrigin).mockResolvedValueOnce("http://127.0.0.1:43210");
+
+    render(<WebpageView initialUrl="http://localhost:5173" onNavigate={onNavigate} />);
+
+    const frame = await screen.findByTitle("Webpage Preview");
+    await waitFor(() => {
+      expect(frame.getAttribute("src")).toMatch(/^http:\/\/127\.0\.0\.1:43210\/__p\//);
+    });
+
+    const urlInput = screen.getByRole("textbox", { name: "Page URL" });
+    await user.clear(urlInput);
+    await user.type(urlInput, "github.com{Enter}");
+
+    expect(onNavigate).toHaveBeenCalledWith("https://github.com");
+    expect(frame.getAttribute("src")).toMatch(/^http:\/\/127\.0\.0\.1:43210\/__p\//);
+
+    await user.click(screen.getByRole("button", { name: "Open in external browser" }));
+    expect(api.openExternalUrl).toHaveBeenCalledWith("https://github.com");
   });
 });

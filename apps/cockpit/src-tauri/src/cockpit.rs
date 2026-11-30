@@ -491,6 +491,50 @@ impl CockpitManager {
         self.persist()
     }
 
+    pub fn update_pane_url(
+        &mut self,
+        workspace_id: &str,
+        pane_id: &str,
+        url: String,
+    ) -> anyhow::Result<()> {
+        let trimmed = url.trim();
+        if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+            anyhow::bail!("only http:// or https:// URLs are supported");
+        }
+        let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) else {
+            anyhow::bail!("workspace not found: {workspace_id}");
+        };
+        let Some(pane) = ws.panes.iter_mut().find(|p| p.id == pane_id) else {
+            anyhow::bail!("pane not found: {pane_id}");
+        };
+        if let PaneKind::Webpage { url: slot } = &mut pane.kind {
+            *slot = trimmed.to_string();
+        }
+        self.persist()
+    }
+
+    pub fn swap_panes(
+        &mut self,
+        workspace_id: &str,
+        source_pane_id: &str,
+        target_pane_id: &str,
+    ) -> anyhow::Result<()> {
+        let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) else {
+            anyhow::bail!("workspace not found: {workspace_id}");
+        };
+        let Some(src_idx) = ws.panes.iter().position(|p| p.id == source_pane_id) else {
+            anyhow::bail!("pane not found: {source_pane_id}");
+        };
+        let Some(dst_idx) = ws.panes.iter().position(|p| p.id == target_pane_id) else {
+            anyhow::bail!("pane not found: {target_pane_id}");
+        };
+        if src_idx != dst_idx {
+            ws.panes.swap(src_idx, dst_idx);
+            self.persist()?;
+        }
+        Ok(())
+    }
+
     pub fn set_pane_running(&mut self, pane_id: &str, running: bool) {
         for ws in &mut self.workspaces {
             if let Some(p) = ws.panes.iter_mut().find(|p| p.id == pane_id) {

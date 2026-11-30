@@ -51,12 +51,33 @@ impl SystemToolResolver {
         let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
             .map(|p| std::env::split_paths(&p).collect())
             .unwrap_or_default();
-        if let Some(local_bin) = std::env::var_os("HOME")
+        if let Some(home) = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(".local").join("bin"))
-            && !dirs.iter().any(|d| d == &local_bin)
+            .map(PathBuf::from)
         {
-            dirs.push(local_bin);
+            let mut extra = vec![
+                home.join(".local").join("bin"),
+                home.join(".npm-global").join("bin"),
+                home.join(".bun").join("bin"),
+                home.join(".cargo").join("bin"),
+                home.join(".local").join("share").join("pnpm"),
+            ];
+            let nvm_dir = home.join(".nvm").join("versions").join("node");
+            if let Ok(entries) = fs::read_dir(&nvm_dir) {
+                let mut nvm_bins: Vec<PathBuf> = entries
+                    .flatten()
+                    .map(|e| e.path().join("bin"))
+                    .filter(|p| p.is_dir())
+                    .collect();
+                nvm_bins.sort();
+                nvm_bins.reverse();
+                extra.extend(nvm_bins);
+            }
+            for dir in extra {
+                if !dirs.iter().any(|d| d == &dir) {
+                    dirs.push(dir);
+                }
+            }
         }
         dirs
     }

@@ -95,6 +95,8 @@ export function TerminalPane({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const focusedRef = useRef(focused);
+  focusedRef.current = focused;
   const [exitedCode, setExitedCode] = useState<number | null>(null);
   const [ptyError, setPtyError] = useState<string | null>(null);
 
@@ -116,7 +118,11 @@ export function TerminalPane({
     const fit = new FitAddon();
     term.loadAddon(fit);
     term.open(el);
-    fit.fit();
+    try {
+      fit.fit();
+    } catch {
+      // Initial container size may still be settling
+    }
 
     termRef.current = term;
     fitRef.current = fit;
@@ -130,26 +136,77 @@ export function TerminalPane({
     let unlistenOut: (() => void) | undefined;
     let unlistenExit: (() => void) | undefined;
     let disposed = false;
+    let ptyReady = false;
+
+    const readGridSize = () => ({
+      cols: Math.max(20, term.cols || 80),
+      rows: Math.max(5, term.rows || 24),
+    });
 
     const setup = async () => {
       try {
-        unlistenOut = await listen<PtyOutputEvent>("pty-output", (event) => {
+        const outUnlisten = await listen<PtyOutputEvent>("pty-output", (event) => {
           if (!disposed && event.payload.pane_id === paneId) {
             term.write(base64ToBytes(event.payload.data_b64));
           }
         });
-        unlistenExit = await listen<PtyExitEvent>("pty-exit", (event) => {
+        if (disposed) {
+          outUnlisten();
+          return;
+        }
+        unlistenOut = outUnlisten;
+
+        const exitUnlisten = await listen<PtyExitEvent>("pty-exit", (event) => {
           if (!disposed && event.payload.pane_id === paneId) {
             const code = event.payload.code ?? 0;
             setExitedCode(code);
             term.writeln(`\r\n\x1b[90m[Process exited with code ${code}]\x1b[0m`);
           }
         });
+        if (disposed) {
+          exitUnlisten();
+          return;
+        }
+        unlistenExit = exitUnlisten;
 
-        const cols = Math.max(20, term.cols || 80);
-        const rows = Math.max(5, term.rows || 24);
-        await api.ensurePtyStarted(paneId, cols, rows);
-        if (focused) term.focus();
+        try {
+          fit.fit();
+        } catch {
+          // Ignore transient fit errors
+        }
+        const initialSize = readGridSize();
+        const result = await api.ensurePtyStarted(
+          paneId,
+          initialSize.cols,
+          initialSize.rows
+        );
+        if (disposed) return;
+        ptyReady = true;
+
+        if (
+          typeof result === "object" &&
+          result !== null &&
+          !result.started &&
+          result.backlog_b64
+        ) {
+          term.write(base64ToBytes(result.backlog_b64));
+        }
+
+        try {
+          fit.fit();
+        } catch {
+          // Ignore transient fit errors
+        }
+        const settledSize = readGridSize();
+        if (
+          settledSize.cols !== initialSize.cols ||
+          settledSize.rows !== initialSize.rows
+        ) {
+          void api
+            .ptyResize(paneId, settledSize.cols, settledSize.rows)
+            .catch(() => {});
+        }
+        if (focusedRef.current) term.focus();
       } catch (err) {
         if (!disposed) setPtyError(String(err));
       }
@@ -160,6 +217,7 @@ export function TerminalPane({
       if (!fitRef.current || !termRef.current) return;
       try {
         fitRef.current.fit();
+        if (!ptyReady) return;
         const cols = Math.max(20, termRef.current.cols);
         const rows = Math.max(5, termRef.current.rows);
         void api.ptyResize(paneId, cols, rows).catch(() => {});

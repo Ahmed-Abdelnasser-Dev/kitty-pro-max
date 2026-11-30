@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowUp, FileCode2, Folder, RefreshCw, Save, X } from "lucide-react";
+import { ArrowUp, ExternalLink, FileCode2, Folder, RefreshCw, Save, X } from "lucide-react";
 import { api, type DirEntryItem, type TelemetrySnapshot } from "../types";
 
 function formatSize(bytes: number): string {
@@ -620,11 +620,82 @@ export function SystemView({
   );
 }
 
-export function WebpageView({ initialUrl }: { initialUrl: string }) {
+function encodeBase64Url(str: string): string {
+  return btoa(unescape(encodeURIComponent(str)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+function toProxyUrl(proxyOrigin: string | null, targetUrl: string): string {
+  if (!proxyOrigin) return targetUrl;
+  try {
+    const parsed = new URL(targetUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return targetUrl;
+    return `${proxyOrigin}/__p/${encodeBase64Url(parsed.origin)}${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return targetUrl;
+  }
+}
+
+function normalizeWebUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
+  if (hasScheme) {
+    return trimmed.startsWith("http://") || trimmed.startsWith("https://") ? trimmed : null;
+  }
+  const isLocal =
+    /^(localhost|127\.|0\.0\.0\.0|\[::1\])([:/]|$)/i.test(trimmed) ||
+    /^[^/]+:\d+(\/|$)/.test(trimmed);
+  return `${isLocal ? "http" : "https"}://${trimmed}`;
+}
+
+export function WebpageView({
+  initialUrl,
+  onNavigate,
+}: {
+  initialUrl: string;
+  onNavigate?: (url: string) => void;
+}) {
   const [urlInput, setUrlInput] = useState(initialUrl);
   const [activeUrl, setActiveUrl] = useState(initialUrl);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = useState(0);
+  const [proxyOrigin, setProxyOrigin] = useState<string | null>(null);
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+
+  useEffect(() => {
+    setUrlInput(initialUrl);
+    setActiveUrl(initialUrl);
+  }, [initialUrl]);
+
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getWebProxyOrigin()
+      .then((origin) => {
+        if (!cancelled && origin) {
+          setProxyOrigin(origin);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (proxyOrigin && event.origin !== proxyOrigin) return;
+      const data = event.data as { type?: string; url?: string } | null;
+      if (data?.type !== "tony-webpage-nav" || typeof data.url !== "string") return;
+      if (event.source !== frameRef.current?.contentWindow) return;
+      setUrlInput(data.url);
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [proxyOrigin]);
 
   const navigate = (e: React.FormEvent) => {
     e.preventDefault();
@@ -633,16 +704,19 @@ export function WebpageView({ initialUrl }: { initialUrl: string }) {
       setUrlError("Enter a URL to open.");
       return;
     }
-    const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed);
-    const normalized = hasScheme ? trimmed : `http://${trimmed}`;
-    if (!normalized.startsWith("http://") && !normalized.startsWith("https://")) {
+    const normalized = normalizeWebUrl(trimmed);
+    if (!normalized) {
       setUrlError("Only http:// or https:// URLs are supported.");
       return;
     }
     setUrlError(null);
     setUrlInput(normalized);
     setActiveUrl(normalized);
+    setReloadNonce((n) => n + 1);
+    onNavigate?.(normalized);
   };
+
+  const frameSrc = toProxyUrl(proxyOrigin, activeUrl);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -680,6 +754,16 @@ export function WebpageView({ initialUrl }: { initialUrl: string }) {
             color: "var(--color-text-primary)",
           }}
         />
+        <button
+          type="button"
+          onClick={() => void api.openExternalUrl(activeUrl).catch(() => {})}
+          aria-label="Open in external browser"
+          title="Open in external browser"
+          className="flex min-h-[26px] min-w-[26px] items-center justify-center rounded-[5px] transition-colors hover:bg-[var(--color-bg-hover)]"
+          style={{ color: "var(--color-text-muted)" }}
+        >
+          <ExternalLink size={13} aria-hidden="true" />
+        </button>
       </form>
       {urlError && (
         <div
@@ -695,8 +779,9 @@ export function WebpageView({ initialUrl }: { initialUrl: string }) {
         </div>
       )}
       <iframe
-        key={`${activeUrl}-${reloadNonce}`}
-        src={activeUrl}
+        ref={frameRef}
+        key={reloadNonce}
+        src={frameSrc}
         title="Webpage Preview"
         className="h-full w-full flex-1 border-0 bg-white"
       />

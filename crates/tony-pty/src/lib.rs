@@ -107,6 +107,8 @@ pub fn detect_available_shells(resolver: &dyn ToolResolver) -> Vec<ShellOption> 
     out
 }
 
+const MAX_BACKLOG_BYTES: usize = 128 * 1024;
+
 struct ActivePty {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -119,6 +121,7 @@ struct ActivePty {
 pub struct PtyRegistry {
     tx: mpsc::UnboundedSender<PtyEvent>,
     sessions: Arc<Mutex<HashMap<String, ActivePty>>>,
+    backlogs: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 impl PtyRegistry {
@@ -128,12 +131,17 @@ impl PtyRegistry {
         Self {
             tx: event_tx,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            backlogs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     /// Spawns a new PTY process for `config.pane_id`, replacing any previous session with that ID.
     pub fn spawn(&self, config: PtySpawnConfig) -> anyhow::Result<()> {
         let _ = self.close(&config.pane_id);
+        {
+            let mut backlogs = self.backlogs.lock().expect("pty backlogs lock");
+            backlogs.insert(config.pane_id.clone(), Vec::new());
+        }
 
         let pty_system = native_pty_system();
         let cols = config.cols.max(20);
@@ -194,6 +202,7 @@ impl PtyRegistry {
         let pane_id = config.pane_id;
         let tx = self.tx.clone();
         let sessions = Arc::clone(&self.sessions);
+        let backlogs = Arc::clone(&self.backlogs);
 
         std::thread::Builder::new()
             .name(format!("pty-reader-{pane_id}"))
@@ -203,9 +212,15 @@ impl PtyRegistry {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            let chunk = &buf[..n];
+                            {
+                                let mut map = backlogs.lock().expect("pty backlogs lock");
+                                let entry = map.entry(pane_id.clone()).or_default();
+                                append_capped_backlog(entry, chunk, MAX_BACKLOG_BYTES);
+                            }
                             let _ = tx.send(PtyEvent::Output {
                                 pane_id: pane_id.clone(),
-                                data: buf[..n].to_vec(),
+                                data: chunk.to_vec(),
                             });
                         }
                     }
@@ -259,12 +274,23 @@ impl PtyRegistry {
         Ok(())
     }
 
+    /// Returns buffered output emitted so far for `pane_id` (bounded to `MAX_BACKLOG_BYTES`).
+    #[must_use]
+    pub fn backlog(&self, pane_id: &str) -> Vec<u8> {
+        let map = self.backlogs.lock().expect("pty backlogs lock");
+        map.get(pane_id).cloned().unwrap_or_default()
+    }
+
     /// Terminates and removes the PTY session for `pane_id`.
     pub fn close(&self, pane_id: &str) -> bool {
         let removed = {
             let mut map = self.sessions.lock().expect("pty registry lock");
             map.remove(pane_id)
         };
+        {
+            let mut backlogs = self.backlogs.lock().expect("pty backlogs lock");
+            backlogs.remove(pane_id);
+        }
         if let Some(mut active) = removed {
             let _ = active.child.kill();
             let _ = active.child.wait();
@@ -316,4 +342,17 @@ fn linux_pid_has_children(pid: u32) -> bool {
         }
     }
     false
+}
+
+fn append_capped_backlog(buf: &mut Vec<u8>, chunk: &[u8], limit: usize) {
+    if chunk.len() >= limit {
+        buf.clear();
+        buf.extend_from_slice(&chunk[chunk.len() - limit..]);
+        return;
+    }
+    let total = buf.len() + chunk.len();
+    if total > limit {
+        buf.drain(..total - limit);
+    }
+    buf.extend_from_slice(chunk);
 }

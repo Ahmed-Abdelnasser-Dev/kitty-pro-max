@@ -117,10 +117,15 @@ export interface OpenPaneResult {
   created: boolean;
 }
 
+export interface EnsurePtyResult {
+  started: boolean;
+  backlog_b64: string;
+}
+
 export const api = {
   getBootstrapState: () => invoke<BootstrapSnapshot>("get_bootstrap_state"),
   ensurePtyStarted: (paneId: string, cols: number, rows: number) =>
-    invoke<boolean>("ensure_pty_started", { paneId, cols, rows }),
+    invoke<EnsurePtyResult>("ensure_pty_started", { paneId, cols, rows }),
   ptyWrite: (paneId: string, dataB64: string) =>
     invoke<void>("pty_write", { paneId, dataB64 }),
   ptyResize: (paneId: string, cols: number, rows: number) =>
@@ -148,6 +153,12 @@ export const api = {
     invoke<BootstrapSnapshot>("focus_pane", { workspaceId, paneId }),
   closePane: (workspaceId: string, paneId: string) =>
     invoke<BootstrapSnapshot>("close_pane", { workspaceId, paneId }),
+  updatePaneUrl: (workspaceId: string, paneId: string, url: string) =>
+    invoke<BootstrapSnapshot>("update_pane_url", { workspaceId, paneId, url }),
+  swapPanes: (workspaceId: string, sourcePaneId: string, targetPaneId: string) =>
+    invoke<BootstrapSnapshot>("swap_panes", { workspaceId, sourcePaneId, targetPaneId }),
+  getWebProxyOrigin: () => invoke<string>("get_web_proxy_origin"),
+  openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   getTelemetry: () => invoke<TelemetrySnapshot>("get_telemetry"),
   startContainer: (idOrName: string) =>
     invoke<TelemetrySnapshot>("start_container", { idOrName }),

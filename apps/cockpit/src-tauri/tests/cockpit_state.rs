@@ -85,4 +85,34 @@ mod tests {
         assert!(reloaded.workspaces().is_empty());
         assert_eq!(reloaded.active_workspace_id(), None);
     }
+
+    #[test]
+    fn swaps_panes_in_workspace_and_persists_order() {
+        let dir = tempdir().unwrap();
+        let cfg = dir.path().join("workspaces.toml");
+        let store = WorkspaceConfigStore::new(&cfg);
+
+        let mut mgr = CockpitManager::load(store.clone()).unwrap();
+        let ws_id = mgr.active_workspace_id().unwrap().to_string();
+        let first_id = mgr.workspaces()[0].panes[0].id.clone();
+
+        let (second, _) = mgr
+            .open_or_focus_pane(&ws_id, PaneKind::Files, false, None)
+            .unwrap();
+        let (third, _) = mgr
+            .open_or_focus_pane(&ws_id, PaneKind::System, false, None)
+            .unwrap();
+
+        mgr.swap_panes(&ws_id, &first_id, &third.id).unwrap();
+        let ids: Vec<String> = mgr.workspaces()[0].panes.iter().map(|p| p.id.clone()).collect();
+        assert_eq!(ids, vec![third.id.clone(), second.id.clone(), first_id.clone()]);
+
+        let reloaded = CockpitManager::load(store).unwrap();
+        let reloaded_ids: Vec<String> = reloaded.workspaces()[0]
+            .panes
+            .iter()
+            .map(|p| p.id.clone())
+            .collect();
+        assert_eq!(reloaded_ids, vec![third.id, second.id, first_id]);
+    }
 }

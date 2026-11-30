@@ -115,6 +115,10 @@ async fn writes_stdin_to_interactive_pty_and_closes() {
     }
 
     assert!(collected.contains("hello-cockpit"), "got: {collected:?}");
+    let backlog = String::from_utf8_lossy(&registry.backlog("pane-io")).into_owned();
+    assert!(backlog.contains("hello-cockpit"), "expected backlog to retain output, got: {backlog:?}");
+
     assert!(registry.close("pane-io"));
     assert!(!registry.is_running("pane-io"));
+    assert!(registry.backlog("pane-io").is_empty());
 }

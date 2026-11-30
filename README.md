@@ -40,8 +40,8 @@ Install binary and desktop entry (`Tony The Cat`):
 ```bash
 install -Dm755 target/release/tony-the-cat-desktop ~/.local/bin/tony-the-cat-desktop
 ln -sf ~/.local/bin/tony-the-cat-desktop ~/.local/bin/tony-the-cat
-install -Dm644 assets/tony-the-cat.png ~/.local/share/icons/tony-the-cat-desktop.png
-install -Dm644 assets/tony-the-cat.desktop ~/.local/share/applications/tony-the-cat.desktop
+install -Dm644 assets/tony-the-cat.png ~/.local/share/icons/tony-the-cat.png
+sed "s#^Exec=.*#Exec=$HOME/.local/bin/tony-the-cat#" assets/tony-the-cat.desktop > ~/.local/share/applications/tony-the-cat.desktop
 ```
 
 ## Verification

@@ -1,4 +1,5 @@
 pub mod cockpit;
+pub mod web_proxy;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -44,6 +45,7 @@ pub struct AppState {
     manager: Mutex<CockpitManager>,
     pty: PtyRegistry,
     adapters: Arc<dyn HostAdapters>,
+    web_proxy_origin: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,16 +74,26 @@ fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapSnapshot, 
     Ok(mgr.snapshot(&resolver))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct EnsurePtyResult {
+    pub started: bool,
+    pub backlog_b64: String,
+}
+
 #[tauri::command]
 fn ensure_pty_started(
     pane_id: String,
     cols: u16,
     rows: u16,
     state: State<'_, AppState>,
-) -> Result<bool, String> {
+) -> Result<EnsurePtyResult, String> {
     if state.pty.is_running(&pane_id) {
         let _ = state.pty.resize(&pane_id, cols, rows);
-        return Ok(false);
+        let backlog = state.pty.backlog(&pane_id);
+        return Ok(EnsurePtyResult {
+            started: false,
+            backlog_b64: BASE64.encode(&backlog),
+        });
     }
 
     let spawn_cfg = {
@@ -91,14 +103,20 @@ fn ensure_pty_started(
     };
 
     let Some(cfg) = spawn_cfg else {
-        return Ok(false);
+        return Ok(EnsurePtyResult {
+            started: false,
+            backlog_b64: String::new(),
+        });
     };
 
     state.pty.spawn(cfg).map_err(|e| e.to_string())?;
     if let Ok(mut mgr) = state.manager.lock() {
         mgr.set_pane_running(&pane_id, true);
     }
-    Ok(true)
+    Ok(EnsurePtyResult {
+        started: true,
+        backlog_b64: String::new(),
+    })
 }
 
 #[tauri::command]
@@ -243,6 +261,67 @@ fn close_pane(
 }
 
 #[tauri::command]
+fn update_pane_url(
+    workspace_id: String,
+    pane_id: String,
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<BootstrapSnapshot, String> {
+    let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
+    mgr.update_pane_url(&workspace_id, &pane_id, url)
+        .map_err(|e| e.to_string())?;
+    let resolver = system_tool_resolver();
+    Ok(mgr.snapshot(&resolver))
+}
+
+#[tauri::command]
+fn swap_panes(
+    workspace_id: String,
+    source_pane_id: String,
+    target_pane_id: String,
+    state: State<'_, AppState>,
+) -> Result<BootstrapSnapshot, String> {
+    let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
+    mgr.swap_panes(&workspace_id, &source_pane_id, &target_pane_id)
+        .map_err(|e| e.to_string())?;
+    let resolver = system_tool_resolver();
+    Ok(mgr.snapshot(&resolver))
+}
+
+#[tauri::command]
+fn get_web_proxy_origin(state: State<'_, AppState>) -> String {
+    state.web_proxy_origin.clone()
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return Err("only http:// or https:// URLs can be opened externally".into());
+    }
+    #[cfg(target_os = "linux")]
+    let mut cmd = {
+        let mut c = Command::new("xdg-open");
+        c.arg(trimmed);
+        c
+    };
+    #[cfg(target_os = "macos")]
+    let mut cmd = {
+        let mut c = Command::new("open");
+        c.arg(trimmed);
+        c
+    };
+    #[cfg(target_os = "windows")]
+    let mut cmd = {
+        let mut c = Command::new("cmd");
+        c.args(["/C", "start", "", trimmed]);
+        c
+    };
+    cmd.spawn().map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
 fn get_telemetry(state: State<'_, AppState>) -> Result<TelemetrySnapshot, String> {
     Ok(state.adapters.sample_telemetry())
 }
@@ -380,6 +459,12 @@ pub fn run() {
     #[cfg(not(target_os = "linux"))]
     let adapters: Arc<dyn HostAdapters> = Arc::new(FallbackHostAdapters);
     let bg_adapters = Arc::clone(&adapters);
+    let web_proxy_origin = tauri::async_runtime::block_on(async {
+        web_proxy::WebProxyServer::start()
+            .await
+            .map(|srv| srv.origin().to_string())
+            .unwrap_or_default()
+    });
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
@@ -387,6 +472,7 @@ pub fn run() {
             manager: Mutex::new(manager),
             pty,
             adapters,
+            web_proxy_origin,
         })
         .setup(move |app| {
             spawn_background_loops(app.handle().clone(), pty_rx, bg_adapters);
@@ -407,6 +493,10 @@ pub fn run() {
             open_pane,
             focus_pane,
             close_pane,
+            update_pane_url,
+            swap_panes,
+            get_web_proxy_origin,
+            open_external_url,
             get_telemetry,
             start_container,
             stop_container,
