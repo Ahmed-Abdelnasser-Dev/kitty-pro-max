@@ -291,6 +291,11 @@ fn swap_panes(
     Ok(mgr.snapshot(&resolver))
 }
 
+/// Console-subsystem integrations that must not be spawned with `CREATE_NO_WINDOW`.
+fn integration_needs_visible_console(tool_id: &str) -> bool {
+    matches!(tool_id, "nvim" | "micro" | "kb")
+}
+
 #[tauri::command]
 fn get_web_proxy_origin(state: State<'_, AppState>) -> String {
     state.web_proxy_origin.clone()
@@ -358,7 +363,12 @@ fn launch_integration(tool_id: String, cwd: Option<String>) -> Result<(), String
         .resolve_binary(cands)
         .ok_or_else(|| format!("binary not found for {tool_id}"))?;
 
-    let mut cmd = background_command(bin);
+    // Console tools need a visible console on Windows; hiding them would leave them running with no UI.
+    let mut cmd = if integration_needs_visible_console(&tool_id) {
+        std::process::Command::new(bin)
+    } else {
+        background_command(bin)
+    };
     if let Some(dir) = cwd {
         if tool_id == "code" {
             cmd.arg(&dir);
@@ -491,4 +501,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error running Tony The Cat desktop cockpit");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::integration_needs_visible_console;
+
+    #[test]
+    fn only_console_integrations_need_a_visible_console() {
+        for id in ["nvim", "micro", "kb"] {
+            assert!(integration_needs_visible_console(id), "{id}");
+        }
+        for id in ["code", "emulator", "godot"] {
+            assert!(!integration_needs_visible_console(id), "{id}");
+        }
+    }
 }
