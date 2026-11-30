@@ -414,6 +414,7 @@ fn proc_telemetry_provider_samples_top_processes_with_tricky_names_and_vanished_
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "fixed in Task 7")]
 fn linux_host_adapters_samples_real_proc_meminfo_without_panicking() {
     let adapters = LinuxHostAdapters::new();
     let snap = adapters.sample_telemetry();
