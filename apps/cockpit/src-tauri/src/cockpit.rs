@@ -595,40 +595,98 @@ impl CockpitManager {
                 })
             }
             PaneKind::Agent { agent } => {
-                if let Some(bin) = resolver.resolve_binary(agent.candidates()) {
-                    Some(PtySpawnConfig {
-                        pane_id: pane.id.clone(),
-                        cwd,
-                        program: bin.display().to_string(),
-                        args: vec![],
-                        env: vec![],
-                        cols,
-                        rows,
-                    })
-                } else {
-                    let shell_prog = shells
-                        .iter()
-                        .find(|s| s.is_default)
-                        .or_else(|| shells.first())
-                        .map_or_else(|| "/bin/sh".to_string(), |s| s.program.clone());
-                    let msg = format!(
-                        "printf '\\033[33m{} CLI not found on PATH.\\033[0m\\n'; exec {}",
-                        agent.display_name(),
-                        shell_prog
-                    );
-                    Some(PtySpawnConfig {
-                        pane_id: pane.id.clone(),
-                        cwd,
-                        program: "/bin/sh".into(),
-                        args: vec!["-c".into(), msg],
-                        env: vec![],
-                        cols,
-                        rows,
-                    })
-                }
+                let bin = resolver.resolve_binary(agent.candidates());
+                let default_shell = shells
+                    .iter()
+                    .find(|s| s.is_default)
+                    .or_else(|| shells.first());
+                let (program, args) = agent_spawn_command(
+                    bin.as_deref(),
+                    default_shell,
+                    agent.display_name(),
+                    SpawnPlatform::current(),
+                );
+                Some(PtySpawnConfig {
+                    pane_id: pane.id.clone(),
+                    cwd,
+                    program,
+                    args,
+                    env: vec![],
+                    cols,
+                    rows,
+                })
             }
             _ => None,
         }
+    }
+}
+
+/// Target platform for [`agent_spawn_command`]; a plain enum so every branch is testable anywhere.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpawnPlatform {
+    Unix,
+    Windows,
+}
+
+impl SpawnPlatform {
+    #[must_use]
+    pub const fn current() -> Self {
+        #[cfg(windows)]
+        {
+            Self::Windows
+        }
+        #[cfg(not(windows))]
+        {
+            Self::Unix
+        }
+    }
+}
+
+/// Builds the `(program, args)` that starts an agent **Pane**.
+///
+/// With a resolved binary it is launched directly, except Windows batch shims (`.cmd`, `.bat`)
+/// which must run through `cmd.exe`. Without one, a "not found" notice is shown and the user is
+/// left in the default shell.
+#[must_use]
+pub fn agent_spawn_command(
+    bin: Option<&Path>,
+    default_shell: Option<&ShellOption>,
+    display_name: &str,
+    platform: SpawnPlatform,
+) -> (String, Vec<String>) {
+    match (platform, bin) {
+        (SpawnPlatform::Unix, Some(bin)) => (bin.display().to_string(), vec![]),
+        (SpawnPlatform::Unix, None) => {
+            let shell_prog = default_shell.map_or_else(|| "/bin/sh".to_string(), |s| s.program.clone());
+            let msg = format!(
+                "printf '\\033[33m{display_name} CLI not found on PATH.\\033[0m\\n'; exec {shell_prog}"
+            );
+            ("/bin/sh".into(), vec!["-c".into(), msg])
+        }
+        (SpawnPlatform::Windows, Some(bin)) => {
+            let path = bin.display().to_string();
+            let lower = path.to_ascii_lowercase();
+            if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                ("cmd.exe".into(), vec!["/C".into(), path])
+            } else {
+                (path, vec![])
+            }
+        }
+        (SpawnPlatform::Windows, None) => match default_shell {
+            Some(s) if s.id == "pwsh" || s.id == "powershell" => (
+                s.program.clone(),
+                vec![
+                    "-NoLogo".into(),
+                    "-NoExit".into(),
+                    "-Command".into(),
+                    format!("Write-Host '{display_name} CLI not found on PATH.' -ForegroundColor Yellow"),
+                ],
+            ),
+            _ => (
+                "cmd.exe".into(),
+                vec!["/K".into(), format!("echo {display_name} CLI not found on PATH.")],
+            ),
+        },
     }
 }
 
@@ -720,4 +778,119 @@ fn parse_seq_id(id: &str) -> Option<u64> {
 #[must_use]
 pub fn system_tool_resolver() -> SystemToolResolver {
     SystemToolResolver::new()
+}
+
+#[cfg(test)]
+mod agent_spawn_tests {
+    use super::*;
+
+    fn shell(id: &str, program: &str) -> ShellOption {
+        ShellOption {
+            id: id.into(),
+            name: id.into(),
+            program: program.into(),
+            args: vec![],
+            is_default: true,
+        }
+    }
+
+    #[test]
+    fn unix_found_runs_binary_directly() {
+        let (p, a) = agent_spawn_command(
+            Some(Path::new("/usr/bin/claude")),
+            Some(&shell("zsh", "/usr/bin/zsh")),
+            "Claude",
+            SpawnPlatform::Unix,
+        );
+        assert_eq!(p, "/usr/bin/claude");
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn unix_missing_prints_notice_then_execs_default_shell() {
+        let (p, a) = agent_spawn_command(None, Some(&shell("zsh", "/usr/bin/zsh")), "Claude", SpawnPlatform::Unix);
+        assert_eq!(p, "/bin/sh");
+        assert_eq!(
+            a,
+            vec![
+                "-c".to_string(),
+                "printf '\\033[33mClaude CLI not found on PATH.\\033[0m\\n'; exec /usr/bin/zsh".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn unix_missing_without_shells_uses_bin_sh() {
+        let (_, a) = agent_spawn_command(None, None, "Codex", SpawnPlatform::Unix);
+        assert!(a[1].ends_with("; exec /bin/sh"), "{a:?}");
+    }
+
+    #[test]
+    fn windows_cmd_shim_runs_through_cmd_exe() {
+        let path = r"C:\Users\Jane Doe\AppData\Roaming\npm\claude.cmd";
+        let (p, a) = agent_spawn_command(Some(Path::new(path)), None, "Claude", SpawnPlatform::Windows);
+        assert_eq!(p, "cmd.exe");
+        assert_eq!(a, vec!["/C".to_string(), path.to_string()]);
+    }
+
+    #[test]
+    fn windows_uppercase_cmd_shim_runs_through_cmd_exe() {
+        let path = r"C:\npm\CLAUDE.CMD";
+        let (p, a) = agent_spawn_command(Some(Path::new(path)), None, "Claude", SpawnPlatform::Windows);
+        assert_eq!(p, "cmd.exe");
+        assert_eq!(a, vec!["/C".to_string(), path.to_string()]);
+    }
+
+    #[test]
+    fn windows_bat_shim_runs_through_cmd_exe() {
+        let path = r"C:\tools\codex.bat";
+        let (p, a) = agent_spawn_command(Some(Path::new(path)), None, "Codex", SpawnPlatform::Windows);
+        assert_eq!(p, "cmd.exe");
+        assert_eq!(a, vec!["/C".to_string(), path.to_string()]);
+    }
+
+    #[test]
+    fn windows_exe_runs_directly() {
+        let path = r"C:\tools\claude.exe";
+        let (p, a) = agent_spawn_command(Some(Path::new(path)), None, "Claude", SpawnPlatform::Windows);
+        assert_eq!(p, path);
+        assert!(a.is_empty());
+    }
+
+    #[test]
+    fn windows_missing_with_pwsh_default() {
+        let (p, a) = agent_spawn_command(None, Some(&shell("pwsh", "pwsh.exe")), "Claude", SpawnPlatform::Windows);
+        assert_eq!(p, "pwsh.exe");
+        assert_eq!(
+            a,
+            vec![
+                "-NoLogo".to_string(),
+                "-NoExit".to_string(),
+                "-Command".to_string(),
+                "Write-Host 'Claude CLI not found on PATH.' -ForegroundColor Yellow".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn windows_missing_with_powershell_default() {
+        let (p, a) = agent_spawn_command(
+            None,
+            Some(&shell("powershell", "powershell.exe")),
+            "Codex",
+            SpawnPlatform::Windows,
+        );
+        assert_eq!(p, "powershell.exe");
+        assert_eq!(a[0], "-NoLogo");
+        assert_eq!(a[3], "Write-Host 'Codex CLI not found on PATH.' -ForegroundColor Yellow");
+    }
+
+    #[test]
+    fn windows_missing_with_cmd_default_or_no_shells() {
+        let expected = vec!["/K".to_string(), "echo Claude CLI not found on PATH.".to_string()];
+        let (p, a) = agent_spawn_command(None, Some(&shell("cmd", "cmd.exe")), "Claude", SpawnPlatform::Windows);
+        assert_eq!((p.as_str(), &a), ("cmd.exe", &expected));
+        let (p, a) = agent_spawn_command(None, None, "Claude", SpawnPlatform::Windows);
+        assert_eq!((p.as_str(), &a), ("cmd.exe", &expected));
+    }
 }
