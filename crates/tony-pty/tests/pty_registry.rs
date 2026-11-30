@@ -132,3 +132,69 @@ async fn writes_stdin_to_interactive_pty_and_closes() {
     assert!(!registry.is_running("pane-io"));
     assert!(registry.backlog("pane-io").is_empty());
 }
+
+/// Drains output (answering ConPTY cursor requests) until `done` is true or the deadline passes.
+#[cfg(windows)]
+async fn pump_until(
+    registry: &PtyRegistry,
+    pane_id: &str,
+    rx: &mut mpsc::UnboundedReceiver<PtyEvent>,
+    secs: u64,
+    mut done: impl FnMut(&PtyRegistry) -> bool,
+) -> bool {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
+    while tokio::time::Instant::now() < deadline {
+        if let Ok(Some(PtyEvent::Output { data, .. })) =
+            tokio::time::timeout(Duration::from_millis(200), rx.recv()).await
+        {
+            answer_cursor_position_request(registry, pane_id, &data);
+        }
+        if done(registry) {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+fn spawn_cmd(registry: &PtyRegistry, pane_id: &str) {
+    registry
+        .spawn(PtySpawnConfig {
+            pane_id: pane_id.into(),
+            cwd: None,
+            program: "cmd.exe".into(),
+            args: vec![],
+            env: vec![],
+            cols: 80,
+            rows: 24,
+        })
+        .expect("spawn cmd.exe");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn idle_cmd_pane_has_no_active_child_on_windows() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let registry = PtyRegistry::new(tx);
+    spawn_cmd(&registry, "pane-idle");
+    // Let the prompt appear and ConPTY helpers settle.
+    pump_until(&registry, "pane-idle", &mut rx, 3, |_| false).await;
+    assert!(registry.is_running("pane-idle"));
+    assert!(!registry.has_active_child("pane-idle"), "idle shell must not count as busy");
+    registry.close("pane-idle");
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn cmd_pane_running_ping_has_active_child_on_windows() {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let registry = PtyRegistry::new(tx);
+    spawn_cmd(&registry, "pane-busy");
+    pump_until(&registry, "pane-busy", &mut rx, 2, |_| false).await;
+    registry
+        .write("pane-busy", b"ping -n 30 127.0.0.1\r\n")
+        .expect("write ping");
+    let busy = pump_until(&registry, "pane-busy", &mut rx, 10, |r| r.has_active_child("pane-busy")).await;
+    assert!(busy, "running ping must count as an active child");
+    registry.close("pane-busy");
+}

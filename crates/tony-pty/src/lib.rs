@@ -347,8 +347,31 @@ impl PtyRegistry {
         if let Some(pid) = active.pid {
             return linux_pid_has_children(pid);
         }
+        #[cfg(windows)]
+        if let Some(pid) = active.pid {
+            return windows_pid_has_children(pid);
+        }
         true
     }
+}
+
+/// `true` when some process other than ConPTY's own helper (`conhost.exe` / `OpenConsole.exe`)
+/// has `pid` as its parent.
+#[cfg(windows)]
+fn windows_pid_has_children(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let mut system = System::new();
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let parent = Pid::from_u32(pid);
+    system.processes().values().any(|p| {
+        p.parent() == Some(parent) && !is_conpty_helper(&p.name().to_string_lossy())
+    })
+}
+
+#[cfg(windows)]
+fn is_conpty_helper(name: &str) -> bool {
+    name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("openconsole.exe")
 }
 
 #[cfg(target_os = "linux")]

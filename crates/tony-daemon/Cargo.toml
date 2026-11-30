@@ -12,8 +12,10 @@ tony-core = { path = "../tony-core" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
 toml.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+tokio.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 sysinfo.workspace = true

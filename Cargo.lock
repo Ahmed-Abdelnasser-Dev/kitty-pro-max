@@ -4440,6 +4440,7 @@ dependencies = [
  "anyhow",
  "portable-pty",
  "serde",
+ "sysinfo",
  "tempfile",
  "tokio",
  "tony-core",

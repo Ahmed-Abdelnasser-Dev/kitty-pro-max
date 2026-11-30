@@ -26,6 +26,11 @@ Run this on the dual-boot Windows 11 against a CI-built artifact. Tick each item
 - [ ] With no agent CLI installed, an agent **Pane** opens PowerShell showing the yellow "CLI not found on PATH" notice.
   Notes:
 
+- [ ] Close an idle terminal **Pane**: no "process running" confirmation.
+  Notes:
+- [ ] In a terminal **Pane** run `ping -t 127.0.0.1`, then close the **Pane**: the confirmation appears.
+  Notes:
+
 ## File explorer
 
 - [ ] The file explorer goes to `C:\Users`, then up to `C:\`, and stops there.

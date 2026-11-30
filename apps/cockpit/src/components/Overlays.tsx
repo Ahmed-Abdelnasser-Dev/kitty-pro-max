@@ -839,7 +839,7 @@ export function SettingsModal({
           </button>
         </div>
         <div className="mt-2 text-[12px]" style={{ color: "var(--color-text-muted)" }}>
-          Workspaces are synced to ~/.config/tony-the-cat/workspaces.toml
+          Workspaces are saved to workspaces.toml in the tony-the-cat config folder (~/.config on Linux, %APPDATA% on Windows).
         </div>
       </div>
     </div>

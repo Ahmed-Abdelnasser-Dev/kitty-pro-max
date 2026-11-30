@@ -667,26 +667,44 @@ pub fn agent_spawn_command(
             let path = bin.display().to_string();
             let lower = path.to_ascii_lowercase();
             if lower.ends_with(".cmd") || lower.ends_with(".bat") {
+                if path.contains(CMD_METACHARACTERS) {
+                    return windows_notice(
+                        default_shell,
+                        &format!(
+                            "{display_name} CLI found at {path}, but cmd.exe cannot run that path safely. Move it to a folder without & ^ % ( ) < > | ! characters."
+                        ),
+                        &format!("{display_name} CLI is installed in a folder whose name cmd.exe cannot run safely."),
+                    );
+                }
                 ("cmd.exe".into(), vec!["/C".into(), path])
             } else {
                 (path, vec![])
             }
         }
-        (SpawnPlatform::Windows, None) => match default_shell {
-            Some(s) if s.id == "pwsh" || s.id == "powershell" => (
-                s.program.clone(),
-                vec![
-                    "-NoLogo".into(),
-                    "-NoExit".into(),
-                    "-Command".into(),
-                    format!("Write-Host '{display_name} CLI not found on PATH.' -ForegroundColor Yellow"),
-                ],
-            ),
-            _ => (
-                "cmd.exe".into(),
-                vec!["/K".into(), format!("echo {display_name} CLI not found on PATH.")],
-            ),
-        },
+        (SpawnPlatform::Windows, None) => {
+            let msg = format!("{display_name} CLI not found on PATH.");
+            windows_notice(default_shell, &msg, &msg)
+        }
+    }
+}
+
+/// Characters `cmd.exe /C` would strip, split on, or interpret inside a shim path.
+const CMD_METACHARACTERS: [char; 10] = ['&', '^', '%', '(', ')', '<', '>', '|', '!', '"'];
+
+/// Windows notice shell: PowerShell prints `pwsh_msg` (single-quoted, quotes doubled); `cmd.exe`
+/// echoes `cmd_msg`, which must not contain anything cmd treats specially.
+fn windows_notice(default_shell: Option<&ShellOption>, pwsh_msg: &str, cmd_msg: &str) -> (String, Vec<String>) {
+    match default_shell {
+        Some(s) if s.id == "pwsh" || s.id == "powershell" => (
+            s.program.clone(),
+            vec![
+                "-NoLogo".into(),
+                "-NoExit".into(),
+                "-Command".into(),
+                format!("Write-Host '{}' -ForegroundColor Yellow", pwsh_msg.replace('\'', "''")),
+            ],
+        ),
+        _ => ("cmd.exe".into(), vec!["/K".into(), format!("echo {cmd_msg}")]),
     }
 }
 
@@ -892,5 +910,65 @@ mod agent_spawn_tests {
         assert_eq!((p.as_str(), &a), ("cmd.exe", &expected));
         let (p, a) = agent_spawn_command(None, None, "Claude", SpawnPlatform::Windows);
         assert_eq!((p.as_str(), &a), ("cmd.exe", &expected));
+    }
+
+    #[test]
+    fn windows_cmd_shim_with_metacharacter_path_never_uses_cmd_exe() {
+        for ch in ['&', '^', '%', '(', ')', '<', '>', '|', '!', '"'] {
+            let path = format!(r"C:\Users\a{ch}b\npm\claude.cmd");
+            let (p, a) = agent_spawn_command(
+                Some(Path::new(&path)),
+                Some(&shell("pwsh", "pwsh.exe")),
+                "Claude",
+                SpawnPlatform::Windows,
+            );
+            assert_eq!(p, "pwsh.exe", "char {ch}");
+            assert!(!a.iter().any(|x| x == "/C"), "char {ch}: {a:?}");
+            assert!(a[3].contains("cmd.exe cannot run that path safely"), "char {ch}: {a:?}");
+            let (p, a) = agent_spawn_command(Some(Path::new(&path)), None, "Claude", SpawnPlatform::Windows);
+            assert_eq!(p, "cmd.exe", "char {ch}");
+            assert_eq!(a[0], "/K", "char {ch}: {a:?}");
+            assert_eq!(
+                a[1],
+                "echo Claude CLI is installed in a folder whose name cmd.exe cannot run safely.",
+                "char {ch}"
+            );
+            assert!(!a[1].contains(ch), "char {ch}: {a:?}");
+        }
+    }
+
+    #[test]
+    fn windows_bat_shim_with_metacharacter_path_falls_back() {
+        let (p, a) = agent_spawn_command(
+            Some(Path::new(r"C:\a&b\codex.bat")),
+            Some(&shell("pwsh", "pwsh.exe")),
+            "Codex",
+            SpawnPlatform::Windows,
+        );
+        assert_eq!(p, "pwsh.exe");
+        assert_eq!(
+            a[3],
+            "Write-Host 'Codex CLI found at C:\\a&b\\codex.bat, but cmd.exe cannot run that path safely. Move it to a folder without & ^ % ( ) < > | ! characters.' -ForegroundColor Yellow"
+        );
+    }
+
+    #[test]
+    fn windows_pwsh_fallback_escapes_single_quotes_in_path() {
+        let (_, a) = agent_spawn_command(
+            Some(Path::new(r"C:\O'Neil&co\claude.cmd")),
+            Some(&shell("pwsh", "pwsh.exe")),
+            "Claude",
+            SpawnPlatform::Windows,
+        );
+        assert!(a[3].contains(r"C:\O''Neil&co\claude.cmd"), "{a:?}");
+        assert!(a[3].starts_with("Write-Host '"), "{a:?}");
+    }
+
+    #[test]
+    fn windows_cmd_shim_with_only_spaces_still_uses_cmd_exe() {
+        let path = r"C:\Program Files\my tools\claude.cmd";
+        let (p, a) = agent_spawn_command(Some(Path::new(path)), None, "Claude", SpawnPlatform::Windows);
+        assert_eq!(p, "cmd.exe");
+        assert_eq!(a, vec!["/C".to_string(), path.to_string()]);
     }
 }

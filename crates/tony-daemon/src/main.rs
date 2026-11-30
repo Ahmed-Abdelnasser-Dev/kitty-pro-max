@@ -1,14 +1,24 @@
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use clap::Parser;
+#[cfg(unix)]
 use tony_core::{KittyCliPort, SystemProcessRunner};
+#[cfg(unix)]
 use tony_daemon::adapters::LinuxHostAdapters;
+#[cfg(unix)]
 use tony_daemon::daemon::{DaemonConfig, DaemonEngine};
+#[cfg(unix)]
 use tony_daemon::folders::default_seed_roots;
+#[cfg(unix)]
 use tony_daemon::persistence::default_workspaces_config_path;
 
+#[cfg(unix)]
 #[derive(Debug, Parser)]
 #[command(name = "tony-daemon", about = "Tony The Cat workspace and Kitty state daemon")]
 struct Cli {
