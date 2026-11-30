@@ -1,9 +1,14 @@
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use tony_core::{FakeToolResolver, SystemToolResolver, ToolResolver};
+#[cfg(unix)]
 use tempfile::TempDir;
+#[cfg(unix)]
+use tony_core::SystemToolResolver;
+use tony_core::{FakeToolResolver, ToolResolver};
 
 #[test]
 fn fake_tool_resolver_resolves_candidates_and_env_overrides_deterministically() {
@@ -37,6 +42,8 @@ fn fake_tool_resolver_resolves_candidates_and_env_overrides_deterministically() 
     );
 }
 
+// Unix-only: relies on the executable permission bit. Windows resolution (PATHEXT) is covered in Task 5.
+#[cfg(unix)]
 #[test]
 fn system_tool_resolver_scans_path_requires_executable_bit_and_respects_env() {
     let temp = TempDir::new().expect("tempdir");
