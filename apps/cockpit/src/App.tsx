@@ -377,6 +377,20 @@ export function App() {
           onOpenFile={(path) =>
             void handleOpenPane({ type: "editor", file_path: path }, true)
           }
+          onUpdatePaneUrl={(paneId, url) => {
+            if (!activeWs) return;
+            void api
+              .updatePaneUrl(activeWs.id, paneId, url)
+              .then(setSnap)
+              .catch(() => {});
+          }}
+          onSwapPanes={(sourcePaneId, targetPaneId) => {
+            if (!activeWs) return;
+            void api
+              .swapPanes(activeWs.id, sourcePaneId, targetPaneId)
+              .then(setSnap)
+              .catch((e) => setErrorBanner(String(e)));
+          }}
           onDirtyChange={handleDirtyChange}
         />
       </div>

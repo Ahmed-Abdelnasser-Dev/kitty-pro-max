@@ -1,29 +1,35 @@
 pub mod cockpit;
+pub mod external_url;
+pub mod web_proxy;
 
 use std::path::PathBuf;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use external_url::validate_external_url;
 use cockpit::{
     BootstrapSnapshot, CockpitManager, DirEntryItem, PaneKind, list_directory, system_tool_resolver,
 };
+use tony_core::process::background_command;
 use tony_core::{HostAdapters, LayoutPreset, TelemetrySnapshot, ToolResolver};
 #[cfg(target_os = "linux")]
 use tony_daemon::adapters::LinuxHostAdapters;
+#[cfg(windows)]
+use tony_daemon::adapters::WindowsHostAdapters;
 use tony_daemon::persistence::{WorkspaceConfigStore, default_workspaces_config_path};
 use tony_pty::{PtyEvent, PtyRegistry};
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_opener::OpenerExt;
 use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{mpsc, oneshot};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 struct FallbackHostAdapters;
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows)))]
 impl HostAdapters for FallbackHostAdapters {
     fn sample_telemetry(&self) -> TelemetrySnapshot {
         TelemetrySnapshot::default()
@@ -44,6 +50,7 @@ pub struct AppState {
     manager: Mutex<CockpitManager>,
     pty: PtyRegistry,
     adapters: Arc<dyn HostAdapters>,
+    web_proxy_origin: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -72,16 +79,26 @@ fn get_bootstrap_state(state: State<'_, AppState>) -> Result<BootstrapSnapshot, 
     Ok(mgr.snapshot(&resolver))
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct EnsurePtyResult {
+    pub started: bool,
+    pub backlog_b64: String,
+}
+
 #[tauri::command]
 fn ensure_pty_started(
     pane_id: String,
     cols: u16,
     rows: u16,
     state: State<'_, AppState>,
-) -> Result<bool, String> {
+) -> Result<EnsurePtyResult, String> {
     if state.pty.is_running(&pane_id) {
         let _ = state.pty.resize(&pane_id, cols, rows);
-        return Ok(false);
+        let backlog = state.pty.backlog(&pane_id);
+        return Ok(EnsurePtyResult {
+            started: false,
+            backlog_b64: BASE64.encode(&backlog),
+        });
     }
 
     let spawn_cfg = {
@@ -91,14 +108,20 @@ fn ensure_pty_started(
     };
 
     let Some(cfg) = spawn_cfg else {
-        return Ok(false);
+        return Ok(EnsurePtyResult {
+            started: false,
+            backlog_b64: String::new(),
+        });
     };
 
     state.pty.spawn(cfg).map_err(|e| e.to_string())?;
     if let Ok(mut mgr) = state.manager.lock() {
         mgr.set_pane_running(&pane_id, true);
     }
-    Ok(true)
+    Ok(EnsurePtyResult {
+        started: true,
+        backlog_b64: String::new(),
+    })
 }
 
 #[tauri::command]
@@ -243,6 +266,52 @@ fn close_pane(
 }
 
 #[tauri::command]
+fn update_pane_url(
+    workspace_id: String,
+    pane_id: String,
+    url: String,
+    state: State<'_, AppState>,
+) -> Result<BootstrapSnapshot, String> {
+    let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
+    mgr.update_pane_url(&workspace_id, &pane_id, url)
+        .map_err(|e| e.to_string())?;
+    let resolver = system_tool_resolver();
+    Ok(mgr.snapshot(&resolver))
+}
+
+#[tauri::command]
+fn swap_panes(
+    workspace_id: String,
+    source_pane_id: String,
+    target_pane_id: String,
+    state: State<'_, AppState>,
+) -> Result<BootstrapSnapshot, String> {
+    let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
+    mgr.swap_panes(&workspace_id, &source_pane_id, &target_pane_id)
+        .map_err(|e| e.to_string())?;
+    let resolver = system_tool_resolver();
+    Ok(mgr.snapshot(&resolver))
+}
+
+/// Console-subsystem integrations that must not be spawned with `CREATE_NO_WINDOW`.
+fn integration_needs_visible_console(tool_id: &str) -> bool {
+    matches!(tool_id, "nvim" | "micro" | "kb")
+}
+
+#[tauri::command]
+fn get_web_proxy_origin(state: State<'_, AppState>) -> String {
+    state.web_proxy_origin.clone()
+}
+
+#[tauri::command]
+fn open_external_url(app: AppHandle, url: String) -> Result<(), String> {
+    let url = validate_external_url(&url)?;
+    app.opener()
+        .open_url(url, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 fn get_telemetry(state: State<'_, AppState>) -> Result<TelemetrySnapshot, String> {
     Ok(state.adapters.sample_telemetry())
 }
@@ -296,7 +365,12 @@ fn launch_integration(tool_id: String, cwd: Option<String>) -> Result<(), String
         .resolve_binary(cands)
         .ok_or_else(|| format!("binary not found for {tool_id}"))?;
 
-    let mut cmd = Command::new(bin);
+    // Console tools need a visible console on Windows; hiding them would leave them running with no UI.
+    let mut cmd = if integration_needs_visible_console(&tool_id) {
+        std::process::Command::new(bin)
+    } else {
+        background_command(bin)
+    };
     if let Some(dir) = cwd {
         if tool_id == "code" {
             cmd.arg(&dir);
@@ -377,16 +451,26 @@ pub fn run() {
     let pty = PtyRegistry::new(pty_tx);
     #[cfg(target_os = "linux")]
     let adapters: Arc<dyn HostAdapters> = Arc::new(LinuxHostAdapters::new());
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    let adapters: Arc<dyn HostAdapters> = Arc::new(WindowsHostAdapters::new());
+    #[cfg(not(any(target_os = "linux", windows)))]
     let adapters: Arc<dyn HostAdapters> = Arc::new(FallbackHostAdapters);
     let bg_adapters = Arc::clone(&adapters);
+    let web_proxy_origin = tauri::async_runtime::block_on(async {
+        web_proxy::WebProxyServer::start()
+            .await
+            .map(|srv| srv.origin().to_string())
+            .unwrap_or_default()
+    });
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             manager: Mutex::new(manager),
             pty,
             adapters,
+            web_proxy_origin,
         })
         .setup(move |app| {
             spawn_background_loops(app.handle().clone(), pty_rx, bg_adapters);
@@ -407,6 +491,10 @@ pub fn run() {
             open_pane,
             focus_pane,
             close_pane,
+            update_pane_url,
+            swap_panes,
+            get_web_proxy_origin,
+            open_external_url,
             get_telemetry,
             start_container,
             stop_container,
@@ -417,4 +505,19 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error running Tony The Cat desktop cockpit");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::integration_needs_visible_console;
+
+    #[test]
+    fn only_console_integrations_need_a_visible_console() {
+        for id in ["nvim", "micro", "kb"] {
+            assert!(integration_needs_visible_console(id), "{id}");
+        }
+        for id in ["code", "emulator", "godot"] {
+            assert!(!integration_needs_visible_console(id), "{id}");
+        }
+    }
 }

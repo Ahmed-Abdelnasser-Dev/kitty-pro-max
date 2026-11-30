@@ -40,9 +40,29 @@ Install binary and desktop entry (`Tony The Cat`):
 ```bash
 install -Dm755 target/release/tony-the-cat-desktop ~/.local/bin/tony-the-cat-desktop
 ln -sf ~/.local/bin/tony-the-cat-desktop ~/.local/bin/tony-the-cat
-install -Dm644 assets/tony-the-cat.png ~/.local/share/icons/tony-the-cat-desktop.png
-install -Dm644 assets/tony-the-cat.desktop ~/.local/share/applications/tony-the-cat.desktop
+install -Dm644 assets/tony-the-cat.png ~/.local/share/icons/tony-the-cat.png
+sed "s#^Exec=.*#Exec=$HOME/.local/bin/tony-the-cat#" assets/tony-the-cat.desktop > ~/.local/share/applications/tony-the-cat.desktop
 ```
+
+## Windows
+
+Windows 10 22H2 or later and Windows 11 (x64) are supported. Two unsigned downloads are produced for each build:
+
+- `TonyTheCat_<version>_x64-setup.exe`: per-user installer (NSIS). No administrator prompt; it adds a Start menu entry and can be removed from Settings > Apps. It installs the WebView2 runtime through Microsoft's bootstrapper if it is missing.
+- `TonyTheCat_<version>_x64_portable.zip`: contains `tony-the-cat.exe`. Unzip anywhere and run it. Portable does not install WebView2, so it relies on the runtime that ships with Windows 11 and current Windows 10 updates; install the Evergreen WebView2 runtime from Microsoft if the window stays blank.
+
+The binaries are not code signed, so Windows SmartScreen warns on first run. Click **More info**, then **Run anyway**.
+
+New terminal **Panes** open PowerShell 7 if installed, else Windows PowerShell, else `cmd`. **Workspaces** are stored in `%APPDATA%\tony-the-cat\workspaces.toml`.
+
+### Building the Windows artifacts
+
+Builds run in GitHub Actions (`.github/workflows/release.yml`, which runs `scripts/package-windows.ps1` on `windows-latest`):
+
+- Manually: Actions > release > Run workflow, or `gh workflow run release.yml`. The `tony-the-cat-windows` artifact on the run holds the installer and portable zip.
+- Release: push a tag such as `git tag v0.1.0 && git push origin v0.1.0`. The workflow also creates a draft GitHub Release with both files attached; review and publish it by hand.
+
+Step-by-step install, update, and uninstall instructions: `docs/windows-installer.md`. To test a build by hand, follow `docs/windows-test-checklist.md`.
 
 ## Verification
 

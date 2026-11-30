@@ -1,8 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde::Deserialize;
 
+use crate::process::background_command;
 use crate::domain::{
     CockpitOsWindow, ForegroundProcess, KittyError, LaunchDockRequest, LaunchPaneRequest,
     LaunchWorkspaceRequest, LayoutPreset, PaneSnapshot, SplitLocation, WorkspaceSnapshot,
@@ -28,7 +28,7 @@ pub struct SystemProcessRunner;
 
 impl ProcessRunner for SystemProcessRunner {
     fn run(&self, program: &str, args: &[String]) -> Result<CommandOutput, std::io::Error> {
-        let output = Command::new(program).args(args).output()?;
+        let output = background_command(program).args(args).output()?;
         Ok(CommandOutput {
             status_code: output.status.code(),
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),

@@ -8,6 +8,7 @@ import type {
   PaneKind,
 } from "../types";
 import { AgentBrandIcon } from "./BrandIcons";
+import { basename } from "../lib/paths";
 
 function useDialogEscapeAndRestore(open: boolean, onClose: () => void) {
   const openerRef = useRef<HTMLElement | null>(null);
@@ -334,8 +335,8 @@ export function NewWorkspaceModal({
       const picked = await onBrowseFolder();
       if (picked) {
         setPath(picked);
-        const basename = picked.split(/[/\\]/).filter(Boolean).pop() ?? "";
-        if (!name && basename) setName(basename);
+        const folderName = basename(picked);
+        if (!name && folderName) setName(folderName);
       }
     } catch (err) {
       setError(String(err));
@@ -838,7 +839,7 @@ export function SettingsModal({
           </button>
         </div>
         <div className="mt-2 text-[12px]" style={{ color: "var(--color-text-muted)" }}>
-          Workspaces are synced to ~/.config/tony-the-cat/workspaces.toml
+          Workspaces are saved to workspaces.toml in the tony-the-cat config folder (~/.config on Linux, %APPDATA% on Windows).
         </div>
       </div>
     </div>

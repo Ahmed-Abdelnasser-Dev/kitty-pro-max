@@ -1,9 +1,14 @@
+#[cfg(unix)]
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 
-use tony_core::{FakeToolResolver, SystemToolResolver, ToolResolver};
+#[cfg(unix)]
 use tempfile::TempDir;
+#[cfg(unix)]
+use tony_core::SystemToolResolver;
+use tony_core::{FakeToolResolver, ToolResolver};
 
 #[test]
 fn fake_tool_resolver_resolves_candidates_and_env_overrides_deterministically() {
@@ -37,6 +42,8 @@ fn fake_tool_resolver_resolves_candidates_and_env_overrides_deterministically() 
     );
 }
 
+// Unix-only: relies on the executable permission bit. Windows resolution (PATHEXT) is covered in Task 5.
+#[cfg(unix)]
 #[test]
 fn system_tool_resolver_scans_path_requires_executable_bit_and_respects_env() {
     let temp = TempDir::new().expect("tempdir");
@@ -85,4 +92,96 @@ fn system_tool_resolver_scans_path_requires_executable_bit_and_respects_env() {
         ])
     );
     assert_eq!(resolver.resolve_binary(&["codex"]), None);
+}
+
+#[cfg(windows)]
+mod windows {
+    use std::collections::HashMap;
+    use std::fs;
+    use std::path::Path;
+
+    use tempfile::TempDir;
+    use tony_core::{SystemToolResolver, ToolResolver};
+
+    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect()
+    }
+
+    fn touch(path: &Path) {
+        fs::create_dir_all(path.parent().expect("parent")).expect("mkdir");
+        fs::write(path, "").expect("write");
+    }
+
+    const PATHEXT: &str = ".COM;.EXE;.BAT;.CMD";
+
+    #[test]
+    fn resolves_cmd_shim_via_pathext() {
+        let temp = TempDir::new().expect("tempdir");
+        touch(&temp.path().join("claude.cmd"));
+        let resolver = SystemToolResolver::with_paths_and_env(
+            vec![temp.path().to_path_buf()],
+            env(&[("PATHEXT", PATHEXT)]),
+        );
+        let found = resolver.resolve_binary(&["claude"]).expect("found");
+        assert!(found.ends_with("claude.cmd"), "{found:?}");
+    }
+
+    #[test]
+    fn ignores_extensionless_npm_shell_shim() {
+        let temp = TempDir::new().expect("tempdir");
+        touch(&temp.path().join("claude"));
+        touch(&temp.path().join("claude.cmd"));
+        let resolver = SystemToolResolver::with_paths_and_env(
+            vec![temp.path().to_path_buf()],
+            env(&[("PATHEXT", PATHEXT)]),
+        );
+        let found = resolver.resolve_binary(&["claude"]).expect("found");
+        assert!(found.ends_with("claude.cmd"), "{found:?}");
+    }
+
+    #[test]
+    fn prefers_exe_over_cmd_by_pathext_order() {
+        let temp = TempDir::new().expect("tempdir");
+        touch(&temp.path().join("codex.cmd"));
+        touch(&temp.path().join("codex.exe"));
+        let resolver = SystemToolResolver::with_paths_and_env(
+            vec![temp.path().to_path_buf()],
+            env(&[("PATHEXT", PATHEXT)]),
+        );
+        let found = resolver.resolve_binary(&["codex"]).expect("found");
+        assert!(found.ends_with("codex.exe"), "{found:?}");
+    }
+
+    #[test]
+    fn uses_userprofile_when_home_missing() {
+        let temp = TempDir::new().expect("tempdir");
+        touch(&temp.path().join(".cargo").join("bin").join("rg.exe"));
+        let resolver = SystemToolResolver::with_paths_and_env(
+            Vec::new(),
+            env(&[
+                ("PATHEXT", PATHEXT),
+                ("USERPROFILE", temp.path().to_str().expect("utf8")),
+            ]),
+        );
+        let found = resolver.resolve_binary(&["rg"]).expect("found");
+        assert!(found.ends_with("rg.exe"), "{found:?}");
+    }
+
+    #[test]
+    fn finds_npm_global_shim_in_appdata() {
+        let temp = TempDir::new().expect("tempdir");
+        touch(&temp.path().join("npm").join("claude.cmd"));
+        let resolver = SystemToolResolver::with_paths_and_env(
+            Vec::new(),
+            env(&[
+                ("PATHEXT", PATHEXT),
+                ("APPDATA", temp.path().to_str().expect("utf8")),
+            ]),
+        );
+        let found = resolver.resolve_binary(&["claude"]).expect("found");
+        assert!(found.ends_with("claude.cmd"), "{found:?}");
+    }
 }

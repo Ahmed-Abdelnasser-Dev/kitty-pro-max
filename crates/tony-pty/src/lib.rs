@@ -73,7 +73,7 @@ pub fn detect_available_shells(resolver: &dyn ToolResolver) -> Vec<ShellOption> 
         };
         let is_default = match default_basename.as_deref() {
             Some(def) => def == *id || def.trim_end_matches(".exe") == *id,
-            None => out.is_empty(),
+            None => is_fallback_default(id, &out),
         };
         out.push(ShellOption {
             id: (*id).to_string(),
@@ -107,6 +107,21 @@ pub fn detect_available_shells(resolver: &dyn ToolResolver) -> Vec<ShellOption> 
     out
 }
 
+/// Picks the default shell when `SHELL` is unset: the first candidate found.
+/// On Windows Git Bash is listed but never chosen implicitly, so a bare
+/// `bash.exe` does not outrank Command Prompt (order: pwsh, powershell, cmd).
+#[cfg(windows)]
+fn is_fallback_default(id: &str, found: &[ShellOption]) -> bool {
+    id != "bash" && !found.iter().any(|s| s.is_default)
+}
+
+#[cfg(not(windows))]
+fn is_fallback_default(_id: &str, found: &[ShellOption]) -> bool {
+    found.is_empty()
+}
+
+const MAX_BACKLOG_BYTES: usize = 128 * 1024;
+
 struct ActivePty {
     master: Box<dyn MasterPty + Send>,
     writer: Box<dyn Write + Send>,
@@ -119,6 +134,7 @@ struct ActivePty {
 pub struct PtyRegistry {
     tx: mpsc::UnboundedSender<PtyEvent>,
     sessions: Arc<Mutex<HashMap<String, ActivePty>>>,
+    backlogs: Arc<Mutex<HashMap<String, Vec<u8>>>>,
 }
 
 impl PtyRegistry {
@@ -128,12 +144,17 @@ impl PtyRegistry {
         Self {
             tx: event_tx,
             sessions: Arc::new(Mutex::new(HashMap::new())),
+            backlogs: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
     /// Spawns a new PTY process for `config.pane_id`, replacing any previous session with that ID.
     pub fn spawn(&self, config: PtySpawnConfig) -> anyhow::Result<()> {
         let _ = self.close(&config.pane_id);
+        {
+            let mut backlogs = self.backlogs.lock().expect("pty backlogs lock");
+            backlogs.insert(config.pane_id.clone(), Vec::new());
+        }
 
         let pty_system = native_pty_system();
         let cols = config.cols.max(20);
@@ -194,6 +215,16 @@ impl PtyRegistry {
         let pane_id = config.pane_id;
         let tx = self.tx.clone();
         let sessions = Arc::clone(&self.sessions);
+        let backlogs = Arc::clone(&self.backlogs);
+        let exit_slot: Arc<Mutex<Option<u32>>> = Arc::new(Mutex::new(None));
+
+        #[cfg(windows)]
+        spawn_conpty_exit_watcher(
+            pane_id.clone(),
+            pid,
+            Arc::clone(&sessions),
+            Arc::clone(&exit_slot),
+        )?;
 
         std::thread::Builder::new()
             .name(format!("pty-reader-{pane_id}"))
@@ -203,15 +234,22 @@ impl PtyRegistry {
                     match reader.read(&mut buf) {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
+                            let chunk = &buf[..n];
+                            {
+                                let mut map = backlogs.lock().expect("pty backlogs lock");
+                                let entry = map.entry(pane_id.clone()).or_default();
+                                append_capped_backlog(entry, chunk, MAX_BACKLOG_BYTES);
+                            }
                             let _ = tx.send(PtyEvent::Output {
                                 pane_id: pane_id.clone(),
-                                data: buf[..n].to_vec(),
+                                data: chunk.to_vec(),
                             });
                         }
                     }
                 }
 
-                let exit_code = {
+                let recorded_exit = exit_slot.lock().expect("pty exit slot lock").take();
+                let exit_code = recorded_exit.or_else(|| {
                     let mut map = sessions.lock().expect("pty registry lock");
                     map.remove(&pane_id).and_then(|mut active| {
                         active
@@ -222,7 +260,7 @@ impl PtyRegistry {
                             .map(|status| status.exit_code())
                             .or_else(|| active.child.wait().ok().map(|status| status.exit_code()))
                     })
-                };
+                });
                 let _ = tx.send(PtyEvent::Exited {
                     pane_id,
                     code: exit_code,
@@ -259,12 +297,23 @@ impl PtyRegistry {
         Ok(())
     }
 
+    /// Returns buffered output emitted so far for `pane_id` (bounded to `MAX_BACKLOG_BYTES`).
+    #[must_use]
+    pub fn backlog(&self, pane_id: &str) -> Vec<u8> {
+        let map = self.backlogs.lock().expect("pty backlogs lock");
+        map.get(pane_id).cloned().unwrap_or_default()
+    }
+
     /// Terminates and removes the PTY session for `pane_id`.
     pub fn close(&self, pane_id: &str) -> bool {
         let removed = {
             let mut map = self.sessions.lock().expect("pty registry lock");
             map.remove(pane_id)
         };
+        {
+            let mut backlogs = self.backlogs.lock().expect("pty backlogs lock");
+            backlogs.remove(pane_id);
+        }
         if let Some(mut active) = removed {
             let _ = active.child.kill();
             let _ = active.child.wait();
@@ -298,8 +347,34 @@ impl PtyRegistry {
         if let Some(pid) = active.pid {
             return linux_pid_has_children(pid);
         }
+        #[cfg(windows)]
+        if let Some(pid) = active.pid {
+            return windows_pid_has_children(pid);
+        }
         true
     }
+}
+
+/// `true` when some process other than ConPTY's own helper (`conhost.exe` / `OpenConsole.exe`)
+/// has `pid` as its parent.
+#[cfg(windows)]
+fn windows_pid_has_children(pid: u32) -> bool {
+    use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+
+    let Ok(mut system) = System::new() else {
+        // Cannot inspect processes: stay on the safe side and ask for confirmation.
+        return true;
+    };
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, ProcessRefreshKind::nothing());
+    let parent = Pid::from_u32(pid);
+    system.processes().values().any(|p| {
+        p.parent() == Some(parent) && !is_conpty_helper(&p.name().to_string_lossy())
+    })
+}
+
+#[cfg(windows)]
+fn is_conpty_helper(name: &str) -> bool {
+    name.eq_ignore_ascii_case("conhost.exe") || name.eq_ignore_ascii_case("openconsole.exe")
 }
 
 #[cfg(target_os = "linux")]
@@ -316,4 +391,63 @@ fn linux_pid_has_children(pid: u32) -> bool {
         }
     }
     false
+}
+
+/// ConPTY keeps its output pipe open after the child exits until the pseudo console is closed,
+/// so the reader thread never sees EOF on its own. This watcher notices the child exit, gives
+/// pending output a moment to drain, then drops the session (closing the pseudo console) so the
+/// reader reaches EOF and emits `PtyEvent::Exited`.
+#[cfg(windows)]
+fn spawn_conpty_exit_watcher(
+    pane_id: String,
+    pid: Option<u32>,
+    sessions: Arc<Mutex<HashMap<String, ActivePty>>>,
+    exit_slot: Arc<Mutex<Option<u32>>>,
+) -> anyhow::Result<()> {
+    use std::time::Duration;
+
+    std::thread::Builder::new()
+        .name(format!("pty-exit-watch-{pane_id}"))
+        .spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let mut map = sessions.lock().expect("pty registry lock");
+                let Some(active) = map.get_mut(&pane_id) else {
+                    return;
+                };
+                if active.pid != pid {
+                    return;
+                }
+                let Ok(Some(status)) = active.child.try_wait() else {
+                    continue;
+                };
+                *exit_slot.lock().expect("pty exit slot lock") = Some(status.exit_code());
+                drop(map);
+                std::thread::sleep(Duration::from_millis(300));
+                let removed = {
+                    let mut map = sessions.lock().expect("pty registry lock");
+                    match map.get(&pane_id) {
+                        Some(active) if active.pid == pid => map.remove(&pane_id),
+                        _ => None,
+                    }
+                };
+                drop(removed);
+                return;
+            }
+        })
+        .context("spawning PTY exit watcher thread")?;
+    Ok(())
+}
+
+fn append_capped_backlog(buf: &mut Vec<u8>, chunk: &[u8], limit: usize) {
+    if chunk.len() >= limit {
+        buf.clear();
+        buf.extend_from_slice(&chunk[chunk.len() - limit..]);
+        return;
+    }
+    let total = buf.len() + chunk.len();
+    if total > limit {
+        buf.drain(..total - limit);
+    }
+    buf.extend_from_slice(chunk);
 }

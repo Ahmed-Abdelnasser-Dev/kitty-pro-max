@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CockpitCanvas, type CockpitCanvasProps } from "./CockpitCanvas";
@@ -125,5 +125,48 @@ describe("CockpitCanvas", () => {
 
     await user.click(screen.getByRole("button", { name: "Close File Explorer" }));
     expect(onClosePane).toHaveBeenCalledWith(expect.objectContaining({ id: "p1" }));
+  });
+
+  it("reorders panes via keyboard on the reorder handle and pointer drag-and-drop", async () => {
+    const user = userEvent.setup();
+    const onSwapPanes = vi.fn();
+    renderCanvas({ onSwapPanes });
+
+    const p1Handle = screen.getByRole("button", { name: "Reorder File Explorer" });
+    p1Handle.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(onSwapPanes).toHaveBeenCalledWith("p1", "p2");
+
+    onSwapPanes.mockClear();
+    const p1Region = screen.getByRole("region", { name: "File Explorer" });
+    const p2Region = screen.getByRole("region", { name: "System & Containers" });
+    vi.spyOn(p1Region, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 600,
+      width: 400,
+      height: 600,
+      x: 0,
+      y: 0,
+      toJSON: () => {},
+    });
+    vi.spyOn(p2Region, "getBoundingClientRect").mockReturnValue({
+      left: 420,
+      top: 0,
+      right: 800,
+      bottom: 600,
+      width: 380,
+      height: 600,
+      x: 420,
+      y: 0,
+      toJSON: () => {},
+    });
+
+    fireEvent.pointerDown(p1Handle, { button: 0, clientX: 40, clientY: 16 });
+    fireEvent.pointerMove(window, { clientX: 520, clientY: 120 });
+    fireEvent.pointerUp(window, { clientX: 520, clientY: 120 });
+
+    expect(onSwapPanes).toHaveBeenCalledWith("p1", "p2");
   });
 });

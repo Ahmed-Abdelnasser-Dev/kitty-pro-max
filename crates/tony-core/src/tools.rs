@@ -45,20 +45,106 @@ impl SystemToolResolver {
     }
 
     fn search_paths(&self) -> Vec<PathBuf> {
-        if let Some(paths) = &self.explicit_paths {
-            return paths.clone();
-        }
-        let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
-            .map(|p| std::env::split_paths(&p).collect())
-            .unwrap_or_default();
-        if let Some(local_bin) = std::env::var_os("HOME")
-            .filter(|h| !h.is_empty())
-            .map(|h| PathBuf::from(h).join(".local").join("bin"))
-            && !dirs.iter().any(|d| d == &local_bin)
-        {
-            dirs.push(local_bin);
+        let mut dirs: Vec<PathBuf> = match &self.explicit_paths {
+            Some(paths) => paths.clone(),
+            None => std::env::var_os("PATH")
+                .map(|p| std::env::split_paths(&p).collect())
+                .unwrap_or_default(),
+        };
+        for dir in self.extra_dirs() {
+            if !dirs.iter().any(|d| d == &dir) {
+                dirs.push(dir);
+            }
         }
         dirs
+    }
+
+    /// Home directory: `HOME` when non-empty, otherwise `USERPROFILE`.
+    fn home_dir(&self) -> Option<PathBuf> {
+        ["HOME", "USERPROFILE"]
+            .into_iter()
+            .filter_map(|key| self.read_env(key))
+            .find(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+
+    #[cfg(unix)]
+    fn extra_dirs(&self) -> Vec<PathBuf> {
+        let Some(home) = self.home_dir() else {
+            return Vec::new();
+        };
+        let mut extra = vec![
+            home.join(".local").join("bin"),
+            home.join(".npm-global").join("bin"),
+            home.join(".bun").join("bin"),
+            home.join(".cargo").join("bin"),
+            home.join(".local").join("share").join("pnpm"),
+        ];
+        let nvm_dir = home.join(".nvm").join("versions").join("node");
+        if let Ok(entries) = fs::read_dir(&nvm_dir) {
+            let mut nvm_bins: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin"))
+                .filter(|p| p.is_dir())
+                .collect();
+            nvm_bins.sort();
+            nvm_bins.reverse();
+            extra.extend(nvm_bins);
+        }
+        extra
+    }
+
+    #[cfg(windows)]
+    fn extra_dirs(&self) -> Vec<PathBuf> {
+        let nonempty = |key: &str| self.read_env(key).filter(|v| !v.is_empty());
+        let mut extra = Vec::new();
+        if let Some(appdata) = nonempty("APPDATA") {
+            extra.push(PathBuf::from(appdata).join("npm"));
+        }
+        if let Some(local) = nonempty("LOCALAPPDATA") {
+            extra.push(PathBuf::from(local).join("pnpm"));
+        }
+        if let Some(home) = self.home_dir() {
+            extra.push(home.join(".bun").join("bin"));
+            extra.push(home.join(".cargo").join("bin"));
+        }
+        extra
+    }
+
+    /// `PATHEXT` extensions (with leading dot, lowercased: NTFS lookup is case-insensitive), in order; default `.COM;.EXE;.BAT;.CMD`.
+    #[cfg(windows)]
+    fn path_exts(&self) -> Vec<String> {
+        let raw = self
+            .read_env("PATHEXT")
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| ".COM;.EXE;.BAT;.CMD".to_string());
+        raw.split(';')
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+            .map(str::to_ascii_lowercase)
+            .collect()
+    }
+
+    /// File names to try for `base` inside one search dir, in priority order.
+    #[cfg(windows)]
+    fn file_variants(&self, base: &Path) -> Vec<PathBuf> {
+        if base.extension().is_some() {
+            return vec![base.to_path_buf()];
+        }
+        // Never try the bare name: npm leaves an extensionless POSIX shell shim next to the `.cmd`.
+        self.path_exts()
+            .into_iter()
+            .map(|ext| {
+                let mut name = base.as_os_str().to_os_string();
+                name.push(ext);
+                PathBuf::from(name)
+            })
+            .collect()
+    }
+
+    #[cfg(not(windows))]
+    fn file_variants(&self, base: &Path) -> Vec<PathBuf> {
+        vec![base.to_path_buf()]
     }
 
     fn read_env(&self, key: &str) -> Option<String> {
@@ -79,15 +165,22 @@ impl ToolResolver for SystemToolResolver {
             }
             let cand_path = Path::new(trimmed);
             if cand_path.components().count() > 1 || cand_path.is_absolute() {
-                if is_executable_file(cand_path) {
-                    return Some(cand_path.to_path_buf());
+                if let Some(found) = self
+                    .file_variants(cand_path)
+                    .into_iter()
+                    .find(|p| is_executable_file(p))
+                {
+                    return Some(found);
                 }
                 continue;
             }
             for dir in &dirs {
-                let full = dir.join(trimmed);
-                if is_executable_file(&full) {
-                    return Some(full);
+                if let Some(found) = self
+                    .file_variants(&dir.join(trimmed))
+                    .into_iter()
+                    .find(|p| is_executable_file(p))
+                {
+                    return Some(found);
                 }
             }
         }
@@ -173,7 +266,7 @@ fn is_executable_file(path: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
         meta.permissions().mode() & 0o111 != 0
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
     {
         true
     }

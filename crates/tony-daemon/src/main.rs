@@ -1,15 +1,24 @@
+#[cfg(unix)]
 use std::path::PathBuf;
+#[cfg(unix)]
 use std::sync::{Arc, Mutex};
+#[cfg(unix)]
 use std::time::Duration;
 
+#[cfg(unix)]
 use clap::Parser;
+#[cfg(unix)]
 use tony_core::{KittyCliPort, SystemProcessRunner};
+#[cfg(unix)]
 use tony_daemon::adapters::LinuxHostAdapters;
+#[cfg(unix)]
 use tony_daemon::daemon::{DaemonConfig, DaemonEngine};
+#[cfg(unix)]
 use tony_daemon::folders::default_seed_roots;
+#[cfg(unix)]
 use tony_daemon::persistence::default_workspaces_config_path;
-use tony_daemon::server::DaemonServer;
 
+#[cfg(unix)]
 #[derive(Debug, Parser)]
 #[command(name = "tony-daemon", about = "Tony The Cat workspace and Kitty state daemon")]
 struct Cli {
@@ -54,8 +63,11 @@ struct Cli {
     telemetry_interval_ms: u64,
 }
 
+#[cfg(unix)]
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    use tony_daemon::server::DaemonServer;
+
     let cli = Cli::parse();
     let home_dir = dirs::home_dir();
     let seed_roots = if cli.seed_roots.is_empty() {
@@ -95,4 +107,10 @@ async fn main() -> anyhow::Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(not(unix))]
+fn main() {
+    eprintln!("tony-daemon server mode requires a Unix platform");
+    std::process::exit(2);
 }

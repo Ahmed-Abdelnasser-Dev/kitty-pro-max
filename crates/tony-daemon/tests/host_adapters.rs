@@ -8,11 +8,15 @@ use std::sync::Arc;
 
 use tony_core::{
     AdapterError, CommandOutput, ContainerProvider, ContainerState, DockerTelemetry,
-    FakeToolResolver, GpuTelemetry, HostAdapters, ProcessRunner,
+    FakeToolResolver, GpuTelemetry, ProcessRunner,
 };
+#[cfg(target_os = "linux")]
+use tony_core::HostAdapters;
 use tony_daemon::adapters::{
-    DockerCliAdapter, GpuProbe, LinuxGpuProbe, LinuxHostAdapters, ProcTelemetryProvider,
+    DockerCliAdapter, GpuProbe, LinuxGpuProbe, ProcTelemetryProvider,
 };
+#[cfg(target_os = "linux")]
+use tony_daemon::adapters::LinuxHostAdapters;
 use tempfile::TempDir;
 
 struct ScriptedRunner {
@@ -414,6 +418,7 @@ fn proc_telemetry_provider_samples_top_processes_with_tricky_names_and_vanished_
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn linux_host_adapters_samples_real_proc_meminfo_without_panicking() {
     let adapters = LinuxHostAdapters::new();
     let snap = adapters.sample_telemetry();

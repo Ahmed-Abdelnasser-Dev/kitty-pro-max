@@ -11,5 +11,8 @@ portable-pty.workspace = true
 serde.workspace = true
 tokio.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+sysinfo.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true
