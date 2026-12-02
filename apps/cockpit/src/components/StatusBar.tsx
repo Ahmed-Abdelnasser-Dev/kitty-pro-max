@@ -51,11 +51,11 @@ export function StatusBar({ workspace, telemetry, onOpenSystem }: StatusBarProps
           style={{ color: "var(--color-text-secondary)" }}
         >
           <span>
-            System: {telemetry ? `${telemetry.cpu_percent.toFixed(0)}% · ${ramUsedGiB} GB` : "--"}
+            System: {telemetry ? `${telemetry.cpu_percent?.toFixed(0) ?? "--"}% · ${ramUsedGiB} GB` : "--"}
           </span>
           {telemetry?.gpu.status === "available" && (
             <span className="hidden sm:inline" style={{ color: "var(--color-text-muted)" }}>
-              · GPU {telemetry.gpu.utilization_percent}%
+              · GPU {telemetry.gpu.util_percent?.toFixed(0) ?? "--"}%
             </span>
           )}
         </button>

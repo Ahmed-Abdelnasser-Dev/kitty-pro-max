@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type AgentKind = "claude" | "gemini" | "codex";
 export type LayoutPreset = "split70_30" | "split50_50" | "focus";
@@ -88,20 +89,24 @@ export type GpuTelemetry =
   | {
       status: "available";
       name: string;
-      utilization_percent: number;
-      vram_used_mib: number;
-      vram_total_mib: number;
+      // Mirrors tony_core::GpuTelemetry; Rust `Option`s arrive as `null`.
+      util_percent: number | null;
+      vram_used_mb: number | null;
+      vram_total_mb: number | null;
+      temp_c?: number | null;
+      power_watts?: number | null;
     };
 
 export interface ProcessMetrics {
   pid: number;
   name: string;
   cpu_percent: number;
-  memory_bytes: number;
+  rss_bytes: number;
 }
 
 export interface TelemetrySnapshot {
-  cpu_percent: number;
+  /** `null` until the host Adapter has two samples to diff (Rust `Option<f32>`). */
+  cpu_percent: number | null;
   ram_used_bytes: number;
   ram_total_bytes: number;
   gpu: GpuTelemetry;
@@ -121,6 +126,11 @@ export interface EnsurePtyResult {
   started: boolean;
   backlog_b64: string;
 }
+
+/** Logical (CSS px) rectangle of a native browser webview inside the main window. */
+export type BrowserBounds = { x: number; y: number; width: number; height: number };
+
+export type BrowserNavPayload = { pane_id: string; url: string; loading: boolean };
 
 export const api = {
   getBootstrapState: () => invoke<BootstrapSnapshot>("get_bootstrap_state"),
@@ -157,7 +167,18 @@ export const api = {
     invoke<BootstrapSnapshot>("update_pane_url", { workspaceId, paneId, url }),
   swapPanes: (workspaceId: string, sourcePaneId: string, targetPaneId: string) =>
     invoke<BootstrapSnapshot>("swap_panes", { workspaceId, sourcePaneId, targetPaneId }),
-  getWebProxyOrigin: () => invoke<string>("get_web_proxy_origin"),
+  browserShow: (paneId: string, url: string, bounds: BrowserBounds) =>
+    invoke<void>("browser_show", { paneId, url, bounds }),
+  browserSetBounds: (paneId: string, bounds: BrowserBounds) =>
+    invoke<void>("browser_set_bounds", { paneId, bounds }),
+  browserHide: (paneId: string) => invoke<void>("browser_hide", { paneId }),
+  browserNavigate: (paneId: string, url: string) =>
+    invoke<void>("browser_navigate", { paneId, url }),
+  browserReload: (paneId: string) => invoke<void>("browser_reload", { paneId }),
+  browserGoBack: (paneId: string) => invoke<void>("browser_go_back", { paneId }),
+  browserGoForward: (paneId: string) => invoke<void>("browser_go_forward", { paneId }),
+  onBrowserNavigated: (handler: (payload: BrowserNavPayload) => void): Promise<UnlistenFn> =>
+    listen<BrowserNavPayload>("browser-navigated", (event) => handler(event.payload)),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   getTelemetry: () => invoke<TelemetrySnapshot>("get_telemetry"),
   startContainer: (idOrName: string) =>

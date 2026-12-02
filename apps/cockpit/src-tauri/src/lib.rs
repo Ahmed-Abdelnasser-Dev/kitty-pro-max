@@ -1,6 +1,6 @@
 pub mod cockpit;
 pub mod external_url;
-pub mod web_proxy;
+pub mod browser;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -50,7 +50,6 @@ pub struct AppState {
     manager: Mutex<CockpitManager>,
     pty: PtyRegistry,
     adapters: Arc<dyn HostAdapters>,
-    web_proxy_origin: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -193,14 +192,19 @@ fn rename_workspace(
 }
 
 #[tauri::command]
-fn remove_workspace(workspace_id: String, state: State<'_, AppState>) -> Result<BootstrapSnapshot, String> {
+fn remove_workspace(
+    app: AppHandle,
+    workspace_id: String,
+    state: State<'_, AppState>,
+) -> Result<BootstrapSnapshot, String> {
     let pane_ids = {
         let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
         mgr.remove_workspace(&workspace_id).map_err(|e| e.to_string())?
     };
-    for pid in pane_ids {
-        state.pty.close(&pid);
+    for pid in &pane_ids {
+        state.pty.close(pid);
     }
+    browser::close_for_panes(&app, pane_ids);
     let mgr = state.manager.lock().map_err(|e| e.to_string())?;
     let resolver = system_tool_resolver();
     Ok(mgr.snapshot(&resolver))
@@ -253,6 +257,7 @@ fn focus_pane(
 
 #[tauri::command]
 fn close_pane(
+    app: AppHandle,
     workspace_id: String,
     pane_id: String,
     state: State<'_, AppState>,
@@ -261,6 +266,7 @@ fn close_pane(
     let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
     mgr.close_pane(&workspace_id, &pane_id)
         .map_err(|e| e.to_string())?;
+    browser::close_for_panes(&app, vec![pane_id]);
     let resolver = system_tool_resolver();
     Ok(mgr.snapshot(&resolver))
 }
@@ -296,11 +302,6 @@ fn swap_panes(
 /// Console-subsystem integrations that must not be spawned with `CREATE_NO_WINDOW`.
 fn integration_needs_visible_console(tool_id: &str) -> bool {
     matches!(tool_id, "nvim" | "micro" | "kb")
-}
-
-#[tauri::command]
-fn get_web_proxy_origin(state: State<'_, AppState>) -> String {
-    state.web_proxy_origin.clone()
 }
 
 #[tauri::command]
@@ -456,13 +457,6 @@ pub fn run() {
     #[cfg(not(any(target_os = "linux", windows)))]
     let adapters: Arc<dyn HostAdapters> = Arc::new(FallbackHostAdapters);
     let bg_adapters = Arc::clone(&adapters);
-    let web_proxy_origin = tauri::async_runtime::block_on(async {
-        web_proxy::WebProxyServer::start()
-            .await
-            .map(|srv| srv.origin().to_string())
-            .unwrap_or_default()
-    });
-
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -470,7 +464,6 @@ pub fn run() {
             manager: Mutex::new(manager),
             pty,
             adapters,
-            web_proxy_origin,
         })
         .setup(move |app| {
             spawn_background_loops(app.handle().clone(), pty_rx, bg_adapters);
@@ -493,7 +486,13 @@ pub fn run() {
             close_pane,
             update_pane_url,
             swap_panes,
-            get_web_proxy_origin,
+            browser::browser_show,
+            browser::browser_set_bounds,
+            browser::browser_hide,
+            browser::browser_navigate,
+            browser::browser_reload,
+            browser::browser_go_back,
+            browser::browser_go_forward,
             open_external_url,
             get_telemetry,
             start_container,

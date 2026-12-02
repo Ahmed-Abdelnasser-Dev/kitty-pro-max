@@ -531,7 +531,7 @@ function PaneContainer({
           <SystemView telemetry={telemetry} onTelemetryUpdate={onTelemetryUpdate} />
         )}
         {pane.kind.type === "webpage" && (
-          <WebpageView initialUrl={pane.kind.url} onNavigate={onUpdateUrl} />
+          <WebpageView paneId={pane.id} initialUrl={pane.kind.url} onNavigate={onUpdateUrl} />
         )}
       </div>
     </section>
