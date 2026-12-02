@@ -542,7 +542,7 @@ export function CockpitCanvas({
         >
           <div
             data-testid="cockpit-stage"
-            className={solved.compact ? "flex w-full flex-col gap-2" : "relative"}
+            className={solved.compact ? "flex min-h-full w-full flex-col gap-2" : "relative"}
             style={
               solved.compact
                 ? undefined
@@ -559,7 +559,11 @@ export function CockpitCanvas({
                 dropPreview.target.targetPaneId === pane.id;
 
               const paneStyle: React.CSSProperties = solved.compact
-                ? { order: visualIndexMap.get(pane.id) ?? 0 }
+                ? {
+                    order: visualIndexMap.get(pane.id) ?? 0,
+                    minHeight: 220,
+                    height: rect?.height,
+                  }
                 : {
                     position: "absolute",
                     left: rect?.x ?? 0,
@@ -569,7 +573,7 @@ export function CockpitCanvas({
                   };
 
               const paneClassName = solved.compact
-                ? "min-h-[220px] w-full shrink-0 transition-colors"
+                ? "min-h-[220px] w-full flex-1 transition-colors"
                 : activeDividerPath === null
                   ? "pane-rect-animated"
                   : "transition-colors";
@@ -658,19 +662,15 @@ export function CockpitCanvas({
                       width: isCol ? DIVIDER_HIT_THICKNESS_PX : divider.length,
                       height: isCol ? divider.length : DIVIDER_HIT_THICKNESS_PX,
                     }}
-                    className={`group absolute z-10 flex items-center justify-center rounded-[4px] focus-visible:outline-none ${
+                    className={`group absolute z-10 flex items-center justify-center rounded-[4px] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] focus-visible:outline-offset-[-2px] ${
                       isCol ? "cursor-col-resize" : "cursor-row-resize"
                     }`}
                   >
                     <div
                       className={`${
                         isCol ? "h-10 w-[2px]" : "h-[2px] w-10"
-                      } rounded-full transition-colors group-hover:bg-[var(--color-accent)] group-focus-visible:bg-[var(--color-accent)]`}
-                      style={{
-                        background: isActive
-                          ? "var(--color-accent)"
-                          : "var(--color-border-strong)",
-                      }}
+                      } rounded-full bg-[var(--color-border-strong)] transition-colors group-hover:bg-[var(--color-accent)] group-focus-visible:bg-[var(--color-accent)]`}
+                      style={isActive ? { background: "var(--color-accent)" } : undefined}
                     />
                   </div>
                 );

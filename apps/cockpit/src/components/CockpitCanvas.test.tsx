@@ -277,14 +277,24 @@ describe("CockpitCanvas", () => {
     const p1Region = screen.getByRole("region", { name: "Pane 1" });
     expect(p1Region.className).toContain("pane-rect-animated");
 
+    const colBar = colDivider.firstElementChild as HTMLElement;
+    expect(colDivider.className).not.toContain("focus-visible:outline-none");
+    expect(colDivider.className).toContain("focus-visible:outline-2");
+    expect(colBar.className).toContain("bg-[var(--color-border-strong)]");
+    expect(colBar.className).toContain("group-hover:bg-[var(--color-accent)]");
+    expect(colBar.className).toContain("group-focus-visible:bg-[var(--color-accent)]");
+    expect(colBar.style.background).toBe("");
+
     fireEvent.pointerDown(colDivider, { button: 0, clientX: 596, clientY: 200 });
     expect(canvasRoot).toHaveAttribute("data-layout-interacting", "true");
     expect(p1Region.className).not.toContain("pane-rect-animated");
+    expect(colBar.style.background).toBe("var(--color-accent)");
     fireEvent.pointerMove(window, { clientX: 716, clientY: 200 });
     fireEvent.pointerUp(window, { clientX: 716, clientY: 200 });
     expect(onUpdateSplitRatio).toHaveBeenCalledWith("root", expect.any(Number));
     expect(canvasRoot).not.toHaveAttribute("data-layout-interacting");
     expect(p1Region.className).toContain("pane-rect-animated");
+    expect(colBar.style.background).toBe("");
   });
 
   it("renders floating drag ghost and drop-zone preview ghost, and dispatches onDropPane on release", () => {
@@ -478,7 +488,68 @@ describe("CockpitCanvas", () => {
       });
 
       expect(screen.queryAllByRole("separator")).toHaveLength(0);
-      expect(screen.getByRole("region", { name: "Pane 1" }).className).toContain("min-h-[220px]");
+      expect(stage.className).toContain("min-h-full");
+      const compactPane1 = screen.getByRole("region", { name: "Pane 1" });
+      expect(compactPane1.className).toContain("min-h-[220px]");
+      expect(compactPane1.className).toContain("flex-1");
+      expect(compactPane1.style.height).toBe("220px");
+    } finally {
+      globalThis.ResizeObserver = originalRO;
+    }
+  });
+
+  it("fills viewport height for 1-2 panes in compact mode below 680px", () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const originalRO = globalThis.ResizeObserver;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const p1 = makePane("p1", "Pane 1", { type: "files" });
+      const p2 = makePane("p2", "Pane 2", { type: "system" });
+      const { rerender, props } = renderCanvas({
+        workspace: makeWorkspace([p1]),
+        visiblePanes: [p1],
+        layoutTree: { type: "leaf", pane_id: "p1" },
+      });
+
+      act(() => {
+        resizeCallback?.(
+          [{ contentRect: { width: 640, height: 700 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+
+      const stage = screen.getByTestId("cockpit-stage");
+      expect(stage.className).toContain("min-h-full");
+      const singlePane = screen.getByRole("region", { name: "Pane 1" });
+      expect(singlePane.className).toContain("flex-1");
+      expect(singlePane.style.height).toBe("700px");
+
+      rerender(
+        <CockpitCanvas
+          {...props}
+          workspace={makeWorkspace([p1, p2])}
+          visiblePanes={[p1, p2]}
+          layoutTree={{
+            type: "split",
+            axis: "col",
+            ratio_bp: 500,
+            first: { type: "leaf", pane_id: "p1" },
+            second: { type: "leaf", pane_id: "p2" },
+          }}
+        />
+      );
+
+      expect(screen.getByRole("region", { name: "Pane 1" }).style.height).toBe("346px");
+      expect(screen.getByRole("region", { name: "Pane 2" }).style.height).toBe("346px");
     } finally {
       globalThis.ResizeObserver = originalRO;
     }
