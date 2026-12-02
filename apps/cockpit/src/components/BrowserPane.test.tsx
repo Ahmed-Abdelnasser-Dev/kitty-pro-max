@@ -1,0 +1,473 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WebpageView } from "./BrowserPane";
+import {
+  api,
+  type BrowserFindResultPayload,
+  type BrowserLoadErrorPayload,
+  type BrowserNavPayload,
+  type BrowserNewTabPayload,
+  type BrowserStateSnapshot,
+  type BrowserTabMetaPayload,
+} from "../types";
+
+vi.mock("../types", async (importOriginal) => {
+  const mod = await importOriginal<typeof import("../types")>();
+  return {
+    ...mod,
+    api: {
+      ...mod.api,
+      browserGetState: vi.fn(),
+      browserSavePaneState: vi.fn().mockResolvedValue(undefined),
+      browserRecordHistory: vi.fn().mockResolvedValue([]),
+      browserShow: vi.fn().mockResolvedValue(undefined),
+      browserSetBounds: vi.fn().mockResolvedValue(undefined),
+      browserHide: vi.fn().mockResolvedValue(undefined),
+      browserHidePane: vi.fn().mockResolvedValue(undefined),
+      browserNavigate: vi.fn().mockResolvedValue(undefined),
+      browserReload: vi.fn().mockResolvedValue(undefined),
+      browserStop: vi.fn().mockResolvedValue(undefined),
+      browserGoBack: vi.fn().mockResolvedValue(undefined),
+      browserGoForward: vi.fn().mockResolvedValue(undefined),
+      browserSetZoom: vi.fn().mockResolvedValue(undefined),
+      browserToggleDevtools: vi.fn().mockResolvedValue(true),
+      browserFind: vi.fn().mockResolvedValue(undefined),
+      browserClearFind: vi.fn().mockResolvedValue(undefined),
+      browserProbeLocal: vi.fn().mockResolvedValue(false),
+      browserCloseTab: vi.fn().mockResolvedValue(undefined),
+      onBrowserNavigated: vi.fn().mockResolvedValue(() => {}),
+      onBrowserTabMeta: vi.fn().mockResolvedValue(() => {}),
+      onBrowserLoadError: vi.fn().mockResolvedValue(() => {}),
+      onBrowserNewTabRequested: vi.fn().mockResolvedValue(() => {}),
+      onBrowserFindResult: vi.fn().mockResolvedValue(() => {}),
+      openExternalUrl: vi.fn().mockResolvedValue(undefined),
+    },
+  };
+});
+
+describe("BrowserPane", () => {
+  const rect = {
+    x: 40,
+    y: 80,
+    left: 40,
+    top: 80,
+    width: 600,
+    height: 400,
+    right: 640,
+    bottom: 480,
+  };
+
+  let navHandler: ((p: BrowserNavPayload) => void) | undefined;
+  let metaHandler: ((p: BrowserTabMetaPayload) => void) | undefined;
+  let errHandler: ((p: BrowserLoadErrorPayload) => void) | undefined;
+  let newTabHandler: ((p: BrowserNewTabPayload) => void) | undefined;
+  let findHandler: ((p: BrowserFindResultPayload) => void) | undefined;
+
+  const emptySnapshot: BrowserStateSnapshot = {
+    panes: {},
+    history_by_workspace: {},
+  };
+
+  beforeEach(() => {
+    navHandler = undefined;
+    metaHandler = undefined;
+    errHandler = undefined;
+    newTabHandler = undefined;
+    findHandler = undefined;
+
+    vi.mocked(api.browserGetState).mockResolvedValue(emptySnapshot);
+    vi.mocked(api.onBrowserNavigated).mockImplementation(async (fn) => {
+      navHandler = fn;
+      return () => {};
+    });
+    vi.mocked(api.onBrowserTabMeta).mockImplementation(async (fn) => {
+      metaHandler = fn;
+      return () => {};
+    });
+    vi.mocked(api.onBrowserLoadError).mockImplementation(async (fn) => {
+      errHandler = fn;
+      return () => {};
+    });
+    vi.mocked(api.onBrowserNewTabRequested).mockImplementation(async (fn) => {
+      newTabHandler = fn;
+      return () => {};
+    });
+    vi.mocked(api.onBrowserFindResult).mockImplementation(async (fn) => {
+      findHandler = fn;
+      return () => {};
+    });
+
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
+      ...rect,
+      toJSON: () => rect,
+    } as DOMRect);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.mocked(HTMLElement.prototype.getBoundingClientRect).mockRestore();
+    vi.clearAllMocks();
+    cleanup();
+  });
+
+  it("supports collapsible tabs, creating a new tab, switching tabs, and last-tab reset to Quick-Jump New Tab", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.browserGetState).mockResolvedValueOnce({
+      panes: {},
+      history_by_workspace: {
+        "ws-1": [
+          {
+            id: "h-1",
+            kind: "search",
+            query_or_url: "react hooks",
+            resolved_url: "https://duckduckgo.com/?q=react+hooks",
+            title: "react hooks",
+            favicon_url: null,
+            last_visited_ms: 200,
+            visit_count: 1,
+          },
+          {
+            id: "h-2",
+            kind: "url",
+            query_or_url: "https://vitejs.dev",
+            resolved_url: "https://vitejs.dev",
+            title: "Vite",
+            favicon_url: "https://vitejs.dev/logo.svg",
+            last_visited_ms: 100,
+            visit_count: 2,
+          },
+        ],
+      },
+    });
+
+    const { container } = render(
+      <WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />
+    );
+
+    await waitFor(() =>
+      expect(api.browserShow).toHaveBeenCalledWith(
+        "pane-1",
+        expect.any(String),
+        "http://localhost:5173",
+        { x: 40, y: 80, width: 600, height: 400 }
+      )
+    );
+    const firstTabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    const strip = container.querySelector(".browser-tab-strip");
+    expect(strip).toHaveAttribute("data-open", "true");
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    // Open second tab via "+"
+    await user.click(screen.getByRole("button", { name: "New tab" }));
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getByText("Quick Jump")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "localhost:5173" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "localhost:3000" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "localhost:8080" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "localhost:1420" })).toBeInTheDocument();
+    expect(screen.getByText("react hooks")).toBeInTheDocument();
+    expect(screen.getByText("Vite")).toBeInTheDocument();
+    await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-1", firstTabId));
+
+    // Collapse tab strip
+    await user.click(screen.getByRole("button", { name: "Collapse tabs" }));
+    expect(strip).toHaveAttribute("data-open", "false");
+    const showTabsBtn = screen.getByRole("button", { name: "Show tabs" });
+    expect(showTabsBtn).toHaveTextContent("2 tabs");
+
+    // Re-expand tab strip
+    await user.click(showTabsBtn);
+    expect(strip).toHaveAttribute("data-open", "true");
+
+    // Switch back to first tab
+    const tabs = screen.getAllByRole("tab");
+    await user.click(tabs[0]);
+    await waitFor(() =>
+      expect(api.browserShow).toHaveBeenLastCalledWith(
+        "pane-1",
+        firstTabId,
+        "http://localhost:5173",
+        expect.any(Object)
+      )
+    );
+
+    // Close second tab
+    const closeButtons = screen.getAllByRole("button", { name: /^Close tab /i });
+    expect(closeButtons).toHaveLength(2);
+    await user.click(closeButtons[1]);
+    expect(api.browserCloseTab).toHaveBeenCalledTimes(1);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    // Close the last remaining tab -> resets to Quick-Jump New Tab and hides native webview
+    vi.mocked(api.browserHide).mockClear();
+    await user.click(screen.getByRole("button", { name: /^Close tab /i }));
+    expect(api.browserCloseTab).toHaveBeenCalledWith("pane-1", firstTabId);
+    await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-1", firstTabId));
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("tab")).toHaveTextContent("New Tab");
+    expect(screen.getByText("Quick Jump")).toBeInTheDocument();
+  });
+
+  it("opens and activates a new tab when browser-new-tab-requested fires for this pane", async () => {
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(newTabHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const firstTabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    // Event for another pane is ignored
+    act(() => {
+      newTabHandler!({
+        pane_id: "other-pane",
+        source_tab_id: "tab-x",
+        url: "https://ignored.example",
+      });
+    });
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+
+    act(() => {
+      newTabHandler!({
+        pane_id: "pane-1",
+        source_tab_id: firstTabId,
+        url: "https://tauri.app/docs",
+      });
+    });
+
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+    await waitFor(() =>
+      expect(api.browserShow).toHaveBeenLastCalledWith(
+        "pane-1",
+        expect.not.stringMatching(new RegExp(`^${firstTabId}$`)),
+        "https://tauri.app/docs",
+        expect.any(Object)
+      )
+    );
+    expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue("https://tauri.app/docs");
+  });
+
+  it("morphs Reload/Stop and drives Back/Forward disabled states from navigation events", async () => {
+    const user = userEvent.setup();
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(navHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    const backBtn = screen.getByRole("button", { name: "Back" });
+    const forwardBtn = screen.getByRole("button", { name: "Forward" });
+    expect(backBtn).toBeDisabled();
+    expect(forwardBtn).toBeDisabled();
+
+    act(() => {
+      navHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "http://localhost:5173/dashboard",
+        loading: true,
+        can_go_back: false,
+        can_go_forward: false,
+        progress: 0.45,
+      });
+    });
+
+    const stopBtn = screen.getByRole("button", { name: "Stop loading" });
+    await user.click(stopBtn);
+    expect(api.browserStop).toHaveBeenCalledWith("pane-1", tabId);
+    expect(backBtn).toBeDisabled();
+
+    act(() => {
+      navHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "http://localhost:5173/dashboard",
+        loading: false,
+        can_go_back: true,
+        can_go_forward: false,
+        progress: 1,
+      });
+    });
+
+    expect(screen.getByRole("button", { name: "Reload page" })).toBeInTheDocument();
+    expect(backBtn).toBeEnabled();
+    expect(forwardBtn).toBeDisabled();
+    await user.click(backBtn);
+    expect(api.browserGoBack).toHaveBeenCalledWith("pane-1", tabId);
+  });
+
+  it("copies active URL with feedback and clamps Zoom controls", async () => {
+    const user = userEvent.setup();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText },
+      configurable: true,
+    });
+
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="https://example.com" />);
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    await user.click(screen.getByRole("button", { name: "Copy URL" }));
+    expect(writeText).toHaveBeenCalledWith("https://example.com");
+    expect(screen.getByText("Copied")).toBeInTheDocument();
+
+    const zoomIn = screen.getByRole("button", { name: "Zoom in" });
+    const zoomOut = screen.getByRole("button", { name: "Zoom out" });
+    const zoomReset = screen.getByRole("button", { name: "Reset zoom" });
+
+    await user.click(zoomIn);
+    expect(api.browserSetZoom).toHaveBeenLastCalledWith("pane-1", tabId, 1.1);
+    expect(zoomReset).toHaveTextContent("110%");
+
+    await user.click(zoomReset);
+    expect(api.browserSetZoom).toHaveBeenLastCalledWith("pane-1", tabId, 1);
+    expect(zoomReset).toHaveTextContent("100%");
+
+    // Step down to min clamp (0.5)
+    for (let i = 0; i < 7; i += 1) {
+      await user.click(zoomOut);
+    }
+    expect(api.browserSetZoom).toHaveBeenLastCalledWith("pane-1", tabId, 0.5);
+    expect(zoomReset).toHaveTextContent("50%");
+  });
+
+  it("opens Find-in-Page strip, displays match count, and closes on Escape", async () => {
+    const user = userEvent.setup();
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="https://example.com" />);
+    await waitFor(() => expect(findHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    await user.click(screen.getByRole("button", { name: "Toggle find in page" }));
+    const findInput = screen.getByRole("textbox", { name: "Find in page" });
+    await user.type(findInput, "hello");
+    expect(api.browserFind).toHaveBeenLastCalledWith("pane-1", tabId, "hello", true, false);
+
+    act(() => {
+      findHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        active_match: 2,
+        total_matches: 5,
+      });
+    });
+    expect(screen.getByText("2 / 5")).toBeInTheDocument();
+
+    await user.keyboard("{Escape}");
+    expect(api.browserClearFind).toHaveBeenCalledWith("pane-1", tabId);
+    expect(screen.queryByRole("textbox", { name: "Find in page" })).not.toBeInTheDocument();
+  });
+
+  it("hides webview on load error, shows BrowserErrorCard, and polls localhost auto-retry", async () => {
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(errHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    vi.mocked(api.browserHide).mockClear();
+    act(() => {
+      errHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "http://localhost:5173",
+        category: "connection_refused",
+        code: "ERR_CONNECTION_REFUSED",
+        message: "Connection refused",
+      });
+    });
+
+    await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-1", tabId));
+    expect(screen.getByText(/Dev server isn't responding at localhost:5173/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const autoRetryBtn = screen.getByRole("switch", { name: /Auto-retry/i });
+    fireEvent.click(autoRetryBtn);
+    expect(autoRetryBtn).toHaveAttribute("aria-checked", "true");
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    expect(api.browserProbeLocal).toHaveBeenCalledWith("http://localhost:5173");
+
+    // When server comes back online, auto-retry clears error and shows/reloads
+    vi.mocked(api.browserProbeLocal).mockResolvedValueOnce(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2100);
+    });
+    await waitFor(() =>
+      expect(screen.queryByText(/Dev server isn't responding/i)).not.toBeInTheDocument()
+    );
+  });
+
+  it("guards active tab state against stale events for background tabs", async () => {
+    const onTabMetaChange = vi.fn();
+    render(
+      <WebpageView
+        workspaceId="ws-1"
+        paneId="pane-1"
+        initialUrl="http://localhost:5173"
+        onTabMetaChange={onTabMetaChange}
+      />
+    );
+    await waitFor(() => expect(newTabHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tab1Id = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    // Create tab 2 via new-tab event (switches active to tab 2)
+    act(() => {
+      newTabHandler!({
+        pane_id: "pane-1",
+        source_tab_id: tab1Id,
+        url: "https://example.com",
+      });
+    });
+    await waitFor(() => expect(screen.getAllByRole("tab")).toHaveLength(2));
+    const tabs = screen.getAllByRole("tab");
+    const tab2Id = vi.mocked(api.browserShow).mock.calls.at(-1)![1];
+
+    // Switch back to tab 1 so tab 2 is now in background
+    fireEvent.click(tabs[0]);
+    expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue("http://localhost:5173");
+
+    // Stale events arrive for background tab 2
+    act(() => {
+      navHandler!({
+        pane_id: "pane-1",
+        tab_id: tab2Id,
+        url: "https://example.com/redirected",
+        loading: false,
+        can_go_back: true,
+        can_go_forward: false,
+        progress: 1,
+      });
+      metaHandler!({
+        pane_id: "pane-1",
+        tab_id: tab2Id,
+        title: "Background Title",
+        favicon_url: "https://example.com/favicon.ico",
+      });
+      errHandler!({
+        pane_id: "pane-1",
+        tab_id: tab2Id,
+        url: "https://example.com/redirected",
+        category: "offline",
+        code: "ERR_INTERNET_DISCONNECTED",
+        message: "Offline",
+      });
+      findHandler!({
+        pane_id: "pane-1",
+        tab_id: tab2Id,
+        active_match: 1,
+        total_matches: 9,
+      });
+    });
+
+    // Background tab pill updated, but active tab URL, meta, and error surface are untouched
+    expect(screen.getAllByRole("tab")[1]).toHaveTextContent("Background Title");
+    expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue("http://localhost:5173");
+    expect(screen.queryByText(/No internet connection/i)).not.toBeInTheDocument();
+    expect(onTabMetaChange).not.toHaveBeenCalledWith(
+      expect.objectContaining({ title: "Background Title" })
+    );
+  });
+});
