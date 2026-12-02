@@ -389,7 +389,7 @@ describe("BrowserPane", () => {
     });
     expect(api.browserProbeLocal).toHaveBeenCalledWith("http://localhost:5173");
 
-    // When server comes back online, auto-retry clears error and shows/reloads
+    // When server comes back online, auto-retry clears error and navigates to error.url
     vi.mocked(api.browserProbeLocal).mockResolvedValueOnce(true);
     await act(async () => {
       await vi.advanceTimersByTimeAsync(2100);
@@ -397,6 +397,115 @@ describe("BrowserPane", () => {
     await waitFor(() =>
       expect(screen.queryByText(/Dev server isn't responding/i)).not.toBeInTheDocument()
     );
+    expect(api.browserNavigate).toHaveBeenCalledWith("pane-1", tabId, "http://localhost:5173");
+    expect(api.browserReload).not.toHaveBeenCalled();
+  });
+
+  it("ignores empty payload.url in browser-navigated and preserves existing tab URL and input value", async () => {
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="https://example.com/start" />);
+    await waitFor(() => expect(navHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    act(() => {
+      navHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "",
+        loading: true,
+        can_go_back: false,
+        can_go_forward: false,
+        progress: 0.2,
+      });
+    });
+
+    expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue(
+      "https://example.com/start"
+    );
+    expect(screen.getByRole("tab")).toHaveTextContent("example.com");
+    expect(screen.getByRole("button", { name: "Stop loading" })).toBeInTheDocument();
+  });
+
+  it("invokes api.browserNavigate with error.url (not browserReload) when clicking Retry on BrowserErrorCard", async () => {
+    const user = userEvent.setup();
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(errHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    act(() => {
+      errHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "http://localhost:5173/app",
+        category: "connection_refused",
+        code: "ERR_CONNECTION_REFUSED",
+        message: "Connection refused",
+      });
+    });
+
+    const retryBtn = await screen.findByRole("button", { name: "Retry" });
+    await user.click(retryBtn);
+
+    expect(api.browserNavigate).toHaveBeenCalledWith(
+      "pane-1",
+      tabId,
+      "http://localhost:5173/app"
+    );
+    expect(api.browserReload).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
+  it("defers browserShow until hydration completes so persisted savedPane does not spawn phantom tab-1", async () => {
+    let resolveState!: (snapshot: BrowserStateSnapshot) => void;
+    vi.mocked(api.browserGetState).mockReturnValueOnce(
+      new Promise<BrowserStateSnapshot>((resolve) => {
+        resolveState = resolve;
+      })
+    );
+
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+
+    // Before hydration settles, browserShow must not spawn phantom "tab-1"
+    expect(api.browserShow).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveState({
+        panes: {
+          "pane-1": {
+            tabs_visible: true,
+            active_tab_id: "tab-persisted",
+            tabs: [
+              {
+                id: "tab-persisted",
+                url: "https://tauri.app",
+                title: "Tauri",
+                favicon_url: null,
+              },
+            ],
+          },
+        },
+        history_by_workspace: {},
+      });
+    });
+
+    await waitFor(() =>
+      expect(api.browserShow).toHaveBeenCalledWith(
+        "pane-1",
+        "tab-persisted",
+        "https://tauri.app",
+        { x: 40, y: 80, width: 600, height: 400 }
+      )
+    );
+    expect(api.browserShow).not.toHaveBeenCalledWith(
+      "pane-1",
+      "tab-1",
+      expect.anything(),
+      expect.anything()
+    );
+    expect(api.browserHide).not.toHaveBeenCalledWith("pane-1", "tab-1");
+    expect(screen.getByRole("tab")).toHaveTextContent("Tauri");
+    expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue("https://tauri.app");
   });
 
   it("guards active tab state against stale events for background tabs", async () => {
