@@ -9,8 +9,8 @@
 //! `default` capability is scoped to the `main` webview only.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -172,6 +172,17 @@ struct NavCaps {
     can_go_back: AtomicBool,
     can_go_forward: AtomicBool,
 }
+
+impl NavCaps {
+    fn finish(&self, can_back: bool, can_fwd: bool) {
+        self.can_go_back.store(can_back, Ordering::Relaxed);
+        self.can_go_forward.store(can_fwd, Ordering::Relaxed);
+        self.loading.store(false, Ordering::Relaxed);
+    }
+}
+
+/// Serializes webview visibility/create/close transitions across async commands.
+static SHOW_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync::Mutex::new(()));
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -488,6 +499,14 @@ fn hide_pane_siblings<R: Runtime>(app: &AppHandle<R>, pane_id: &str, keep_label:
     }
 }
 
+fn resolve_create_url(has_existing: bool, raw_url: &str) -> Result<Option<Url>, String> {
+    if has_existing {
+        Ok(None)
+    } else {
+        parse_browser_url(raw_url).map(Some)
+    }
+}
+
 /// Hide sibling tabs of `pane_id`, create `(pane_id, tab_id)` at `url` if
 /// missing, then place and show it. An existing tab webview keeps its page.
 #[tauri::command]
@@ -498,13 +517,23 @@ pub async fn browser_show(
     url: String,
     bounds: Bounds,
 ) -> Result<(), String> {
+    let _guard = SHOW_LOCK.lock().await;
     let bounds = sanitize_bounds(bounds);
     let target_label = label_for(&pane_id, &tab_id);
+
+    let existing = webview_for(&app, &pane_id, &tab_id);
+    let create_url = resolve_create_url(existing.is_some(), &url)?;
     hide_pane_siblings(&app, &pane_id, Some(&target_label));
 
-    let webview = match webview_for(&app, &pane_id, &tab_id) {
+    let webview = match existing {
         Some(webview) => webview,
-        None => create(&app, &pane_id, &tab_id, parse_browser_url(&url)?, bounds)?,
+        None => create(
+            &app,
+            &pane_id,
+            &tab_id,
+            create_url.expect("validated when webview is missing"),
+            bounds,
+        )?,
     };
     place(&webview, bounds)?;
     webview.show().map_err(|e| e.to_string())
@@ -525,6 +554,7 @@ pub async fn browser_set_bounds(
 
 #[tauri::command]
 pub async fn browser_hide(app: AppHandle, pane_id: String, tab_id: String) -> Result<(), String> {
+    let _guard = SHOW_LOCK.lock().await;
     match webview_for(&app, &pane_id, &tab_id) {
         Some(webview) => webview.hide().map_err(|e| e.to_string()),
         None => Ok(()),
@@ -533,6 +563,7 @@ pub async fn browser_hide(app: AppHandle, pane_id: String, tab_id: String) -> Re
 
 #[tauri::command]
 pub async fn browser_hide_pane(app: AppHandle, pane_id: String) -> Result<(), String> {
+    let _guard = SHOW_LOCK.lock().await;
     hide_pane_siblings(&app, &pane_id, None);
     Ok(())
 }
@@ -843,6 +874,7 @@ pub async fn browser_close_tab(
     pane_id: String,
     tab_id: String,
 ) -> Result<(), String> {
+    let _guard = SHOW_LOCK.lock().await;
     if let Some(webview) = webview_for(&app, &pane_id, &tab_id) {
         webview.close().map_err(|e| e.to_string())?;
     }
@@ -998,30 +1030,17 @@ mod win_hooks {
             }
             let url = unsafe { current_source(&core) };
 
-            if is_success.as_bool() {
-                let (can_go_back, can_go_forward) = unsafe { query_nav_caps(&core, &nav_caps) };
-                nav_caps.loading.store(false, Ordering::Relaxed);
-                let _ = nav_app.emit_to(
-                    "main",
-                    NAV_EVENT,
-                    BrowserNavPayload {
-                        pane_id: nav_pane.clone(),
-                        tab_id: nav_tab.clone(),
-                        url,
-                        loading: false,
-                        can_go_back,
-                        can_go_forward,
-                        progress: 1.0,
-                    },
-                );
+            let failed_status = if is_success.as_bool() {
+                None
             } else {
                 let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
                 unsafe {
                     let _ = args.WebErrorStatus(&mut status);
                 }
-                if status == COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED {
-                    return Ok(());
-                }
+                (status != COREWEBVIEW2_WEB_ERROR_STATUS_OPERATION_CANCELED).then_some(status)
+            };
+
+            if let Some(status) = failed_status {
                 let (code, message) = describe_web_error(status);
                 nav_caps.loading.store(false, Ordering::Relaxed);
                 let _ = nav_app.emit_to(
@@ -1034,6 +1053,22 @@ mod win_hooks {
                         category: classify_error_code(code),
                         code: code.to_string(),
                         message: message.to_string(),
+                    },
+                );
+            } else {
+                let (can_go_back, can_go_forward) = unsafe { query_nav_caps(&core, &nav_caps) };
+                nav_caps.finish(can_go_back, can_go_forward);
+                let _ = nav_app.emit_to(
+                    "main",
+                    NAV_EVENT,
+                    BrowserNavPayload {
+                        pane_id: nav_pane.clone(),
+                        tab_id: nav_tab.clone(),
+                        url,
+                        loading: false,
+                        can_go_back,
+                        can_go_forward,
+                        progress: 1.0,
                     },
                 );
             }
@@ -1180,10 +1215,30 @@ mod linux_hooks {
         let lf_pane = pane_id.clone();
         let lf_tab = tab_id.clone();
         let lf_caps = Arc::clone(&caps);
-        inner.connect_load_failed(move |_wv, _event, failing_uri, error| {
+        inner.connect_load_failed(move |wv, _event, failing_uri, error| {
             // `webkit-network-error-quark` code 302 is `WEBKIT_NETWORK_ERROR_CANCELLED`,
             // triggered when the user clicks Stop or supersedes a load.
             if error.domain().as_str() == "webkit-network-error-quark" && error.code() == 302 {
+                let can_back = wv.can_go_back();
+                let can_fwd = wv.can_go_forward();
+                lf_caps.finish(can_back, can_fwd);
+                let url = wv
+                    .uri()
+                    .map(|u| u.to_string())
+                    .unwrap_or_else(|| failing_uri.to_string());
+                let _ = lf_app.emit_to(
+                    "main",
+                    NAV_EVENT,
+                    BrowserNavPayload {
+                        pane_id: lf_pane.clone(),
+                        tab_id: lf_tab.clone(),
+                        url,
+                        loading: false,
+                        can_go_back: can_back,
+                        can_go_forward: can_fwd,
+                        progress: 1.0,
+                    },
+                );
                 return true;
             }
             let message = error.message().to_string();
@@ -1415,5 +1470,28 @@ mod tests {
                 height: 300.0
             }
         );
+    }
+
+    #[test]
+    fn show_url_validation_rejects_invalid_url_only_when_creating() {
+        assert!(resolve_create_url(false, "javascript:alert(1)").is_err());
+        assert_eq!(
+            resolve_create_url(false, "http://localhost:5173")
+                .unwrap()
+                .unwrap()
+                .as_str(),
+            "http://localhost:5173/"
+        );
+        assert_eq!(resolve_create_url(true, "").unwrap(), None);
+    }
+
+    #[test]
+    fn cancelled_navigation_clears_loading_state() {
+        let caps = NavCaps::default();
+        caps.loading.store(true, Ordering::Relaxed);
+        caps.finish(true, false);
+        assert!(!caps.loading.load(Ordering::Relaxed));
+        assert!(caps.can_go_back.load(Ordering::Relaxed));
+        assert!(!caps.can_go_forward.load(Ordering::Relaxed));
     }
 }
