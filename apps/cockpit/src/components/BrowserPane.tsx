@@ -203,10 +203,36 @@ export function WebpageView({
   const mutatedTabsRef = useRef(false);
   const createdTabsRef = useRef<Set<string>>(new Set());
   const closedTabsRef = useRef<Set<string>>(new Set());
+  const nativeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
+  const mountedRef = useRef(true);
   const syncRef = useRef<(() => void) | null>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onTabMetaChangeRef = useRef(onTabMetaChange);
   onTabMetaChangeRef.current = onTabMetaChange;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const enqueueNative = useCallback(
+    (
+      fn: () => Promise<unknown> | undefined,
+      onError?: (err: unknown) => void
+    ): Promise<void> => {
+      const next = nativeQueueRef.current
+        .then(() => fn() ?? Promise.resolve())
+        .then(() => undefined)
+        .catch((err) => {
+          onError?.(err);
+        });
+      nativeQueueRef.current = next;
+      return next;
+    },
+    []
+  );
 
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId) ?? tabs[0] ?? initialTab,
@@ -267,8 +293,8 @@ export function WebpageView({
               if (!nextIds.has(oldTab.id) && createdTabsRef.current.has(oldTab.id)) {
                 closedTabsRef.current.add(oldTab.id);
                 createdTabsRef.current.delete(oldTab.id);
-                void api.browserHide?.(paneId, oldTab.id)?.catch(() => {});
-                void api.browserCloseTab?.(paneId, oldTab.id)?.catch(() => {});
+                void enqueueNative(() => api.browserHide?.(paneId, oldTab.id));
+                void enqueueNative(() => api.browserCloseTab?.(paneId, oldTab.id));
               }
             }
             const validActive = savedPane.tabs.some((t) => t.id === savedPane.active_tab_id)
@@ -488,14 +514,9 @@ export function WebpageView({
     let disposed = false;
     let shown = false;
     let lastKey = "";
-    let queue: Promise<unknown> = Promise.resolve();
 
-    const enqueue = (call: () => Promise<unknown> | undefined) => {
-      queue = queue
-        .then(() => call() ?? Promise.resolve())
-        .catch((err) => {
-          if (!disposed) setCommandError(String(err));
-        });
+    const handleVisibilityError = (err: unknown) => {
+      if (!disposed) setCommandError(String(err));
     };
 
     const syncVisibility = () => {
@@ -510,10 +531,13 @@ export function WebpageView({
         if (shown) {
           shown = false;
           lastKey = "";
-          enqueue(() => {
-            if (disposed || closedTabsRef.current.has(tabId)) return;
-            return api.browserHide(paneId, tabId);
-          });
+          void enqueueNative(
+            () => {
+              if (disposed || closedTabsRef.current.has(tabId)) return;
+              return api.browserHide(paneId, tabId);
+            },
+            handleVisibilityError
+          );
         }
       } else {
         const bounds = { x: r.left, y: r.top, width: r.width, height: r.height };
@@ -521,17 +545,23 @@ export function WebpageView({
         if (!shown) {
           shown = true;
           lastKey = key;
-          createdTabsRef.current.add(tabId);
-          enqueue(() => {
-            if (disposed || closedTabsRef.current.has(tabId)) return;
-            return api.browserShow(paneId, tabId, targetUrl, bounds);
-          });
+          void enqueueNative(
+            () => {
+              if (disposed || closedTabsRef.current.has(tabId)) return;
+              createdTabsRef.current.add(tabId);
+              return api.browserShow(paneId, tabId, targetUrl, bounds);
+            },
+            handleVisibilityError
+          );
         } else if (key !== lastKey) {
           lastKey = key;
-          enqueue(() => {
-            if (disposed || closedTabsRef.current.has(tabId)) return;
-            return api.browserSetBounds(paneId, tabId, bounds);
-          });
+          void enqueueNative(
+            () => {
+              if (disposed || closedTabsRef.current.has(tabId)) return;
+              return api.browserSetBounds(paneId, tabId, bounds);
+            },
+            handleVisibilityError
+          );
         }
       }
     };
@@ -549,10 +579,13 @@ export function WebpageView({
       syncRef.current = null;
       cancelAnimationFrame(frame);
       if (createdTabsRef.current.has(tabId) && !closedTabsRef.current.has(tabId)) {
-        void queue.then(() => api.browserHide(paneId, tabId)).catch(() => {});
+        void enqueueNative(() => {
+          if (closedTabsRef.current.has(tabId)) return;
+          return api.browserHide(paneId, tabId);
+        });
       }
     };
-  }, [paneId, activeTabId, hydrated]);
+  }, [paneId, activeTabId, hydrated, enqueueNative]);
 
   useEffect(() => {
     syncRef.current?.();
@@ -563,6 +596,52 @@ export function WebpageView({
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
     };
   }, []);
+
+  const retryTabNavigation = useCallback(
+    (tabId: string, targetUrl: string, onDone?: () => void) => {
+      setRuntimes((prev) => {
+        const cur = prev[tabId] ?? DEFAULT_RUNTIME;
+        return {
+          ...prev,
+          [tabId]: { ...cur, error: null, loading: true, progress: 0.1 },
+        };
+      });
+      setTabs((prev) => {
+        let changed = false;
+        const next = prev.map((t) => {
+          if (t.id !== tabId || t.url === targetUrl) return t;
+          changed = true;
+          return {
+            ...t,
+            url: targetUrl,
+            title: t.title === "New Tab" ? deriveFallbackTitle(targetUrl) : t.title,
+          };
+        });
+        if (changed) {
+          persistPaneState(next, activeTabIdRef.current, tabsVisibleRef.current);
+        }
+        return changed ? next : prev;
+      });
+      if (tabId === activeTabIdRef.current && document.activeElement !== inputRef.current) {
+        setUrlInput(targetUrl);
+      }
+      const queued = enqueueNative(
+        () => {
+          if (closedTabsRef.current.has(tabId) || !createdTabsRef.current.has(tabId)) {
+            return;
+          }
+          return api.browserNavigate(paneId, tabId, targetUrl);
+        },
+        (err) => {
+          if (mountedRef.current) setCommandError(String(err));
+        }
+      );
+      if (onDone) {
+        void queued.finally(onDone);
+      }
+    },
+    [enqueueNative, paneId, persistPaneState]
+  );
 
   // Localhost TCP auto-retry polling when enabled on an error screen.
   useEffect(() => {
@@ -578,19 +657,8 @@ export function WebpageView({
         .browserProbeLocal(errorUrl)
         .then((reachable) => {
           if (cancelled || !reachable) return;
-          setRuntimes((prev) => {
-            const cur = prev[tabId] ?? DEFAULT_RUNTIME;
-            return {
-              ...prev,
-              [tabId]: { ...cur, error: null, loading: true, progress: 0.1 },
-            };
-          });
           setAutoRetryByTab((prev) => ({ ...prev, [tabId]: false }));
-          if (createdTabsRef.current.has(tabId)) {
-            void api.browserNavigate(paneId, tabId, errorUrl).catch((err) => {
-              setCommandError(String(err));
-            });
-          }
+          retryTabNavigation(tabId, errorUrl);
         })
         .catch(() => {});
     }, 2000);
@@ -599,7 +667,7 @@ export function WebpageView({
       cancelled = true;
       clearInterval(timer);
     };
-  }, [activeError, activeAutoRetry, activeTab.id, paneId]);
+  }, [activeError, activeAutoRetry, activeTab.id, retryTabNavigation]);
 
   const navigateTabTo = useCallback(
     (url: string, historyKind: BrowserHistoryKind = "url", queryOrUrl: string = url) => {
@@ -631,10 +699,21 @@ export function WebpageView({
       }));
       persistPaneState(nextTabs, targetTab.id, tabsVisibleRef.current);
 
-      if (prevUrl !== null && createdTabsRef.current.has(targetTab.id)) {
-        void api.browserNavigate(paneId, targetTab.id, url).catch((err) => {
-          setCommandError(String(err));
-        });
+      if (prevUrl !== null) {
+        void enqueueNative(
+          () => {
+            if (
+              closedTabsRef.current.has(targetTab.id) ||
+              !createdTabsRef.current.has(targetTab.id)
+            ) {
+              return;
+            }
+            return api.browserNavigate(paneId, targetTab.id, url);
+          },
+          (err) => {
+            if (mountedRef.current) setCommandError(String(err));
+          }
+        );
       }
 
       void api
@@ -653,7 +732,7 @@ export function WebpageView({
 
       onNavigate?.(url);
     },
-    [activeTab, onNavigate, paneId, persistPaneState, workspaceId]
+    [activeTab, enqueueNative, onNavigate, paneId, persistPaneState, workspaceId]
   );
 
   const handleSubmitUrl = (e: React.FormEvent) => {
@@ -696,8 +775,8 @@ export function WebpageView({
 
       if (currentTabs.length === 1) {
         // Last-tab reset invariant: keep pane open with a fresh Quick-Jump New Tab.
-        void api.browserHide(paneId, tabId).catch(() => {});
-        void api.browserCloseTab?.(paneId, tabId)?.catch(() => {});
+        void enqueueNative(() => api.browserHide?.(paneId, tabId));
+        void enqueueNative(() => api.browserCloseTab?.(paneId, tabId));
         const resetTab = createNewTabState(null);
         const nextTabs = [resetTab];
         setTabs(nextTabs);
@@ -712,7 +791,7 @@ export function WebpageView({
         return;
       }
 
-      void api.browserCloseTab?.(paneId, tabId)?.catch(() => {});
+      void enqueueNative(() => api.browserCloseTab?.(paneId, tabId));
       const nextTabs = currentTabs.filter((t) => t.id !== tabId);
       let nextActiveId = activeTabIdRef.current;
       if (tabId === activeTabIdRef.current) {
@@ -733,7 +812,7 @@ export function WebpageView({
       });
       persistPaneState(nextTabs, nextActiveId, tabsVisibleRef.current);
     },
-    [paneId, persistPaneState]
+    [enqueueNative, paneId, persistPaneState]
   );
 
   const toggleTabsVisible = useCallback(() => {
@@ -785,25 +864,17 @@ export function WebpageView({
   const handleRetryError = useCallback(() => {
     const tabId = activeTab.id;
     const errorUrl = activeError?.url ?? activeTab.url;
-    setRetryingTabId(tabId);
-    setRuntimes((prev) => ({
-      ...prev,
-      [tabId]: {
-        ...(prev[tabId] ?? DEFAULT_RUNTIME),
-        error: null,
-        loading: true,
-        progress: 0.1,
-      },
-    }));
-    if (errorUrl && createdTabsRef.current.has(tabId)) {
-      void api
-        .browserNavigate(paneId, tabId, errorUrl)
-        .catch((err) => setCommandError(String(err)))
-        .finally(() => setRetryingTabId((cur) => (cur === tabId ? null : cur)));
-    } else {
+    if (!errorUrl) {
       setRetryingTabId(null);
+      return;
     }
-  }, [activeError?.url, activeTab.id, activeTab.url, paneId]);
+    setRetryingTabId(tabId);
+    retryTabNavigation(tabId, errorUrl, () => {
+      if (mountedRef.current) {
+        setRetryingTabId((cur) => (cur === tabId ? null : cur));
+      }
+    });
+  }, [activeError?.url, activeTab.id, activeTab.url, retryTabNavigation]);
 
   const handlePaneKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (!(e.ctrlKey || e.metaKey)) return;

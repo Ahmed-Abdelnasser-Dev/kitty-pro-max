@@ -454,6 +454,45 @@ describe("BrowserPane", () => {
     );
     expect(api.browserReload).not.toHaveBeenCalled();
     expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue(
+      "http://localhost:5173/app"
+    );
+    await waitFor(() =>
+      expect(api.browserShow).toHaveBeenLastCalledWith(
+        "pane-1",
+        tabId,
+        "http://localhost:5173/app",
+        expect.any(Object)
+      )
+    );
+  });
+
+  it("queues closeTab browserCloseTab behind an in-flight browserShow promise", async () => {
+    const user = userEvent.setup();
+    let resolveShow!: () => void;
+    vi.mocked(api.browserShow).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveShow = resolve;
+        })
+    );
+
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    // Close the tab while browserShow is still pending
+    await user.click(screen.getByRole("button", { name: /^Close tab /i }));
+
+    expect(api.browserCloseTab).not.toHaveBeenCalled();
+    expect(api.browserHide).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveShow();
+    });
+
+    await waitFor(() => expect(api.browserCloseTab).toHaveBeenCalledWith("pane-1", tabId));
+    expect(api.browserHide).toHaveBeenCalledWith("pane-1", tabId);
   });
 
   it("defers browserShow until hydration completes so persisted savedPane does not spawn phantom tab-1", async () => {
