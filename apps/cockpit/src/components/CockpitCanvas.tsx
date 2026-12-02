@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AlertCircle, GripVertical, Maximize2, Minimize2, X } from "lucide-react";
-import type { DesktopPane, DesktopWorkspace, TelemetrySnapshot } from "../types";
+import type { DesktopPane, DesktopWorkspace, PaneKind, TelemetrySnapshot } from "../types";
 import { AGENT_BRAND } from "./BrandIcons";
 import { PaneKindIcon } from "./Sidebar";
 import { TerminalPane } from "./TerminalPane";
@@ -69,6 +69,22 @@ export function CockpitCanvas({
   } | null>(null);
   const [draggingPaneId, setDraggingPaneId] = useState<string | null>(null);
   const [dropTargetPaneId, setDropTargetPaneId] = useState<string | null>(null);
+  const [webpageMetaByPaneId, setWebpageMetaByPaneId] = useState<
+    Record<string, { title: string; faviconUrl: string | null }>
+  >({});
+
+  const handleWebpageMetaChange = useCallback(
+    (paneId: string, meta: { title: string; faviconUrl: string | null }) => {
+      setWebpageMetaByPaneId((prev) => {
+        const cur = prev[paneId];
+        if (cur && cur.title === meta.title && cur.faviconUrl === meta.faviconUrl) {
+          return prev;
+        }
+        return { ...prev, [paneId]: meta };
+      });
+    },
+    []
+  );
 
   useEffect(() => {
     if (!dragging) return;
@@ -186,6 +202,13 @@ export function CockpitCanvas({
     <PaneContainer
       key={pane.id}
       pane={pane}
+      workspaceId={workspace?.id ?? "default"}
+      webpageMeta={pane.kind.type === "webpage" ? webpageMetaByPaneId[pane.id] : undefined}
+      onWebpageMetaChange={
+        pane.kind.type === "webpage"
+          ? (meta) => handleWebpageMetaChange(pane.id, meta)
+          : undefined
+      }
       focused={focused}
       theme={theme}
       rootDir={workspace?.root_dir ?? "."}
@@ -358,8 +381,38 @@ export function CockpitCanvas({
   );
 }
 
+function PaneHeaderIcon({
+  kind,
+  faviconUrl,
+}: {
+  kind: PaneKind;
+  faviconUrl: string | null;
+}) {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [faviconUrl]);
+
+  if (kind.type === "webpage" && faviconUrl && !imgFailed) {
+    return (
+      <img
+        src={faviconUrl}
+        alt=""
+        className="h-3.5 w-3.5 shrink-0 rounded-[2px] object-contain"
+        onError={() => setImgFailed(true)}
+      />
+    );
+  }
+
+  return <PaneKindIcon kind={kind} />;
+}
+
 function PaneContainer({
   pane,
+  workspaceId,
+  webpageMeta,
+  onWebpageMetaChange,
   focused,
   theme,
   rootDir,
@@ -382,6 +435,9 @@ function PaneContainer({
   style,
 }: {
   pane: DesktopPane;
+  workspaceId: string;
+  webpageMeta?: { title: string; faviconUrl: string | null };
+  onWebpageMetaChange?: (meta: { title: string; faviconUrl: string | null }) => void;
   focused: boolean;
   theme: "dark" | "light";
   rootDir: string;
@@ -405,6 +461,9 @@ function PaneContainer({
 }) {
   const agentBrand = pane.kind.type === "agent" ? AGENT_BRAND[pane.kind.agent] : null;
   const focusLabel = isFocusMode ? "Restore split" : "Focus pane";
+  const isWebpage = pane.kind.type === "webpage";
+  const headerTitle = isWebpage && webpageMeta?.title ? webpageMeta.title : pane.title;
+  const headerFaviconUrl = isWebpage ? webpageMeta?.faviconUrl ?? null : null;
 
   return (
     <section
@@ -461,15 +520,15 @@ function PaneContainer({
               <GripVertical size={13} aria-hidden="true" />
             </button>
           )}
-          <PaneKindIcon kind={pane.kind} />
+          <PaneHeaderIcon kind={pane.kind} faviconUrl={headerFaviconUrl} />
           <span
             className="truncate text-[12.5px] font-medium"
-            title={pane.title}
+            title={headerTitle}
             style={{
               color: focused ? "var(--color-text-primary)" : "var(--color-text-secondary)",
             }}
           >
-            {pane.title}
+            {headerTitle}
           </span>
           {agentBrand && (
             <span
@@ -531,7 +590,13 @@ function PaneContainer({
           <SystemView telemetry={telemetry} onTelemetryUpdate={onTelemetryUpdate} />
         )}
         {pane.kind.type === "webpage" && (
-          <WebpageView paneId={pane.id} initialUrl={pane.kind.url} onNavigate={onUpdateUrl} />
+          <WebpageView
+            workspaceId={workspaceId}
+            paneId={pane.id}
+            initialUrl={pane.kind.url}
+            onNavigate={onUpdateUrl}
+            onTabMetaChange={onWebpageMetaChange}
+          />
         )}
       </div>
     </section>

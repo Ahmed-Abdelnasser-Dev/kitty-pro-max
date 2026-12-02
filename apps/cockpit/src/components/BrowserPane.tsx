@@ -28,6 +28,7 @@ import {
   type BrowserTabState,
 } from "../types";
 import { BrowserErrorCard, type BrowserErrorInfo } from "./BrowserErrorCard";
+import { BrowserHistoryMenu, filterHistoryEntries } from "./BrowserHistoryMenu";
 
 /** Native webviews draw above all HTML, so hide them while these are open. */
 const COVERING_OVERLAY_SELECTOR = '[aria-modal="true"], [role="menu"]';
@@ -182,11 +183,16 @@ export function WebpageView({
   const [findQuery, setFindQuery] = useState("");
   const [findResult, setFindResult] = useState<BrowserFindResultPayload | null>(null);
 
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [historyFilterActive, setHistoryFilterActive] = useState(false);
+  const [historySelectedIndex, setHistorySelectedIndex] = useState(-1);
+
   const [autoRetryByTab, setAutoRetryByTab] = useState<Record<string, boolean>>({});
   const [retryingTabId, setRetryingTabId] = useState<string | null>(null);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const addressBoxRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -283,9 +289,7 @@ export function WebpageView({
         if (cancelled) return;
         if (snapshot) {
           const wsHistory = snapshot.history_by_workspace?.[workspaceId];
-          if (Array.isArray(wsHistory)) {
-            setHistoryEntries(wsHistory);
-          }
+          setHistoryEntries(Array.isArray(wsHistory) ? wsHistory : []);
           const savedPane = snapshot.panes?.[paneId];
           if (!mutatedTabsRef.current && savedPane && savedPane.tabs.length > 0) {
             const nextIds = new Set(savedPane.tabs.map((t) => t.id));
@@ -589,7 +593,19 @@ export function WebpageView({
 
   useEffect(() => {
     syncRef.current?.();
-  }, [activeTab.url, activeError]);
+  }, [activeTab.url, activeError, historyOpen]);
+
+  useEffect(() => {
+    if (!historyOpen) return;
+    const onMouseDown = (e: MouseEvent) => {
+      if (!addressBoxRef.current?.contains(e.target as Node)) {
+        setHistoryOpen(false);
+        setHistorySelectedIndex(-1);
+      }
+    };
+    document.addEventListener("mousedown", onMouseDown);
+    return () => document.removeEventListener("mousedown", onMouseDown);
+  }, [historyOpen]);
 
   useEffect(() => {
     return () => {
@@ -742,9 +758,58 @@ export function WebpageView({
       setUrlError(parsed.error);
       return;
     }
+    setHistoryOpen(false);
+    setHistorySelectedIndex(-1);
     inputRef.current?.blur();
     navigateTabTo(parsed.url, parsed.kind, parsed.displayInput);
   };
+
+  const historyQuery = historyFilterActive ? urlInput : "";
+  const filteredHistory = useMemo(
+    () => filterHistoryEntries(historyEntries, historyQuery),
+    [historyEntries, historyQuery]
+  );
+
+  const handleSelectHistoryEntry = useCallback(
+    (entry: BrowserHistoryEntry) => {
+      setHistoryOpen(false);
+      setHistorySelectedIndex(-1);
+      inputRef.current?.blur();
+      navigateTabTo(entry.resolved_url, entry.kind, entry.query_or_url);
+    },
+    [navigateTabTo]
+  );
+
+  const handleDeleteHistoryEntry = useCallback(
+    (entryId: string) => {
+      void api
+        .browserDeleteHistoryEntry?.(workspaceId, entryId)
+        ?.then((entries) => {
+          if (Array.isArray(entries)) {
+            setHistoryEntries(entries);
+          } else {
+            setHistoryEntries((prev) => prev.filter((e) => e.id !== entryId));
+          }
+          setHistorySelectedIndex(-1);
+        })
+        .catch((err) => {
+          setCommandError(String(err));
+        });
+    },
+    [workspaceId]
+  );
+
+  const handleClearWorkspaceHistory = useCallback(() => {
+    void api
+      .browserClearWorkspaceHistory?.(workspaceId)
+      ?.then(() => {
+        setHistoryEntries([]);
+        setHistorySelectedIndex(-1);
+      })
+      .catch((err) => {
+        setCommandError(String(err));
+      });
+  }, [workspaceId]);
 
   const openBlankTab = useCallback(() => {
     mutatedTabsRef.current = true;
@@ -1099,7 +1164,8 @@ export function WebpageView({
 
         {/* Smart Address Bar */}
         <div
-          className="ml-1 flex h-[28px] min-w-0 flex-1 items-center gap-1.5 rounded-[6px] px-2"
+          ref={addressBoxRef}
+          className="relative ml-1 flex h-[28px] min-w-0 flex-1 items-center gap-1.5 rounded-[6px] px-2"
           style={{
             background: "var(--color-bg-canvas)",
             border: `1px solid ${
@@ -1151,16 +1217,90 @@ export function WebpageView({
             type="text"
             aria-label="Page URL"
             aria-invalid={urlError ? "true" : undefined}
+            aria-expanded={historyOpen}
+            aria-haspopup="menu"
             value={urlInput}
-            onFocus={(e) => e.currentTarget.select()}
+            onFocus={(e) => {
+              e.currentTarget.select();
+              setHistoryFilterActive(false);
+              setHistorySelectedIndex(-1);
+              setHistoryOpen(true);
+            }}
+            onBlur={(e) => {
+              if (!addressBoxRef.current?.contains(e.relatedTarget as Node | null)) {
+                setHistoryOpen(false);
+                setHistorySelectedIndex(-1);
+              }
+            }}
             onChange={(e) => {
               setUrlInput(e.target.value);
               if (urlError) setUrlError(null);
+              setHistoryFilterActive(true);
+              setHistorySelectedIndex(-1);
+              setHistoryOpen(true);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                if (historyOpen) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setHistoryOpen(false);
+                  setHistorySelectedIndex(-1);
+                }
+              } else if (e.key === "ArrowDown") {
+                e.preventDefault();
+                if (!historyOpen) {
+                  setHistoryOpen(true);
+                  setHistorySelectedIndex(filteredHistory.length > 0 ? 0 : -1);
+                } else if (filteredHistory.length > 0) {
+                  setHistorySelectedIndex((idx) => (idx + 1) % filteredHistory.length);
+                }
+              } else if (e.key === "ArrowUp") {
+                if (historyOpen && filteredHistory.length > 0) {
+                  e.preventDefault();
+                  setHistorySelectedIndex((idx) =>
+                    idx <= 0 ? filteredHistory.length - 1 : idx - 1
+                  );
+                }
+              } else if (e.key === "Enter") {
+                if (
+                  historyOpen &&
+                  historySelectedIndex >= 0 &&
+                  historySelectedIndex < filteredHistory.length
+                ) {
+                  e.preventDefault();
+                  handleSelectHistoryEntry(filteredHistory[historySelectedIndex]);
+                }
+              }
             }}
             placeholder="Search or enter URL (e.g. localhost:5173)"
             className="min-w-0 flex-1 bg-transparent text-[12px] outline-none select-text"
             style={{ color: "var(--color-text-primary)" }}
           />
+
+          <button
+            type="button"
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={() => {
+              if (historyOpen) {
+                setHistoryOpen(false);
+                setHistorySelectedIndex(-1);
+              } else {
+                setHistoryFilterActive(false);
+                setHistorySelectedIndex(-1);
+                setHistoryOpen(true);
+                inputRef.current?.focus();
+              }
+            }}
+            aria-label="Workspace history"
+            aria-expanded={historyOpen}
+            aria-haspopup="menu"
+            title="Workspace history"
+            className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--color-bg-hover)]"
+            style={{ color: "var(--color-text-muted)" }}
+          >
+            <ChevronDown size={11} aria-hidden="true" />
+          </button>
 
           {activeTab.url !== null && (
             <button
@@ -1183,6 +1323,20 @@ export function WebpageView({
               )}
             </button>
           )}
+
+          <BrowserHistoryMenu
+            entries={historyEntries}
+            query={historyQuery}
+            open={historyOpen}
+            selectedIndex={historySelectedIndex}
+            onSelect={handleSelectHistoryEntry}
+            onDeleteEntry={handleDeleteHistoryEntry}
+            onClearAll={handleClearWorkspaceHistory}
+            onClose={() => {
+              setHistoryOpen(false);
+              setHistorySelectedIndex(-1);
+            }}
+          />
         </div>
 
         {/* Right Controls Cluster */}

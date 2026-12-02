@@ -21,6 +21,8 @@ vi.mock("../types", async (importOriginal) => {
       browserGetState: vi.fn(),
       browserSavePaneState: vi.fn().mockResolvedValue(undefined),
       browserRecordHistory: vi.fn().mockResolvedValue([]),
+      browserDeleteHistoryEntry: vi.fn().mockResolvedValue([]),
+      browserClearWorkspaceHistory: vi.fn().mockResolvedValue(undefined),
       browserShow: vi.fn().mockResolvedValue(undefined),
       browserSetBounds: vi.fn().mockResolvedValue(undefined),
       browserHide: vi.fn().mockResolvedValue(undefined),
@@ -616,6 +618,145 @@ describe("BrowserPane", () => {
     expect(screen.queryByText(/No internet connection/i)).not.toBeInTheDocument();
     expect(onTabMetaChange).not.toHaveBeenCalledWith(
       expect.objectContaining({ title: "Background Title" })
+    );
+  });
+
+  it("opens workspace-scoped history menu on address bar focus/typing with favicons and fallback icons", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.browserGetState).mockResolvedValueOnce({
+      panes: {},
+      history_by_workspace: {
+        "ws-1": [
+          {
+            id: "h-search",
+            kind: "search",
+            query_or_url: "tauri webview bounds",
+            resolved_url: "https://duckduckgo.com/?q=tauri+webview+bounds",
+            title: "tauri webview bounds",
+            favicon_url: null,
+            last_visited_ms: 300,
+            visit_count: 1,
+          },
+          {
+            id: "h-url",
+            kind: "url",
+            query_or_url: "https://vitejs.dev",
+            resolved_url: "https://vitejs.dev",
+            title: "Vite Docs",
+            favicon_url: "https://vitejs.dev/logo.svg",
+            last_visited_ms: 200,
+            visit_count: 2,
+          },
+        ],
+        "ws-2": [
+          {
+            id: "h-other-ws",
+            kind: "url",
+            query_or_url: "https://secret-other-workspace.example",
+            resolved_url: "https://secret-other-workspace.example",
+            title: "Other Workspace Secret",
+            favicon_url: null,
+            last_visited_ms: 400,
+            visit_count: 1,
+          },
+        ],
+      },
+    });
+
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+
+    const urlInput = screen.getByRole("textbox", { name: "Page URL" });
+    await user.click(urlInput);
+
+    const menu = await screen.findByRole("menu", { name: /history/i });
+    expect(menu).toBeInTheDocument();
+
+    // Only ws-1 entries are shown; ws-2 entries must never appear
+    expect(menu).toHaveTextContent("tauri webview bounds");
+    expect(menu).toHaveTextContent("Vite Docs");
+    expect(menu).not.toHaveTextContent("Other Workspace Secret");
+
+    // Favicon <img> renders for Vite Docs and falls back cleanly on error
+    const faviconImg = menu.querySelector('img[src="https://vitejs.dev/logo.svg"]');
+    expect(faviconImg).not.toBeNull();
+    fireEvent.error(faviconImg!);
+    expect(menu.querySelector('img[src="https://vitejs.dev/logo.svg"]')).toBeNull();
+
+    // Typing filters the active workspace's entries
+    await user.clear(urlInput);
+    await user.type(urlInput, "tauri");
+    expect(menu).toHaveTextContent("tauri webview bounds");
+    expect(menu).not.toHaveTextContent("Vite Docs");
+
+    // Escape closes the menu
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { name: /history/i })).not.toBeInTheDocument();
+  });
+
+  it("hides native webview while history menu is open, supports ArrowDown+Enter, delete entry, and Clear history", async () => {
+    const user = userEvent.setup();
+    const initialHistory = [
+      {
+        id: "h-1",
+        kind: "search" as const,
+        query_or_url: "react hooks",
+        resolved_url: "https://duckduckgo.com/?q=react+hooks",
+        title: "react hooks",
+        favicon_url: null,
+        last_visited_ms: 300,
+        visit_count: 1,
+      },
+      {
+        id: "h-2",
+        kind: "url" as const,
+        query_or_url: "https://tauri.app",
+        resolved_url: "https://tauri.app",
+        title: "Tauri",
+        favicon_url: "https://tauri.app/favicon.ico",
+        last_visited_ms: 200,
+        visit_count: 3,
+      },
+    ];
+    vi.mocked(api.browserGetState).mockResolvedValueOnce({
+      panes: {},
+      history_by_workspace: { "ws-1": initialHistory },
+    });
+    vi.mocked(api.browserDeleteHistoryEntry).mockResolvedValueOnce([initialHistory[1]]);
+    vi.mocked(api.browserRecordHistory).mockResolvedValueOnce([initialHistory[1]]);
+
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    vi.mocked(api.browserHide).mockClear();
+    const urlInput = screen.getByRole("textbox", { name: "Page URL" });
+    await user.click(urlInput);
+
+    expect(await screen.findByRole("menu", { name: /history/i })).toBeInTheDocument();
+    await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-1", tabId));
+
+    // Delete first entry via × button
+    await user.click(screen.getByRole("button", { name: /Delete history entry react hooks/i }));
+    expect(api.browserDeleteHistoryEntry).toHaveBeenCalledWith("ws-1", "h-1");
+    await waitFor(() =>
+      expect(screen.getByRole("menu", { name: /history/i })).not.toHaveTextContent("react hooks")
+    );
+    expect(screen.getByRole("menu", { name: /history/i })).toHaveTextContent("Tauri");
+
+    // ArrowDown highlights remaining entry and Enter navigates + closes menu
+    urlInput.focus();
+    await user.keyboard("{ArrowDown}{Enter}");
+    expect(screen.queryByRole("menu", { name: /history/i })).not.toBeInTheDocument();
+    expect(api.browserNavigate).toHaveBeenCalledWith("pane-1", tabId, "https://tauri.app");
+
+    // Re-open via history chevron button and clear workspace history
+    await user.click(screen.getByRole("button", { name: /Workspace history/i }));
+    expect(await screen.findByRole("menu", { name: /history/i })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Clear history" }));
+    expect(api.browserClearWorkspaceHistory).toHaveBeenCalledWith("ws-1");
+    await waitFor(() =>
+      expect(screen.getByRole("menu", { name: /history/i })).not.toHaveTextContent("Tauri")
     );
   });
 });
