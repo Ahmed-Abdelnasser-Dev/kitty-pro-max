@@ -137,16 +137,36 @@ select:focus-visible {
   }
 }
 
-.split-primary {
-  flex: 1 1 0%;
-  min-height: 160px;
+.pane-rect-animated {
+  transition:
+    left 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 150ms ease,
+    border-color 150ms ease;
 }
 
-@media (min-width: 768px) {
-  .split-primary {
-    width: var(--split-ratio, 70%);
-    flex: 0 0 auto;
-    min-height: 0;
+.drop-zone-ghost {
+  transition:
+    left 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    top 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    width 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    height 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.drag-ghost-enter {
+  animation: drag-ghost-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes drag-ghost-in {
+  from {
+    opacity: 0;
+    transform: scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
   }
 }
 
@@ -156,6 +176,9 @@ select:focus-visible {
   .menu-enter,
   .pane-enter,
   .modal-enter,
+  .pane-rect-animated,
+  .drop-zone-ghost,
+  .drag-ghost-enter,
   * {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

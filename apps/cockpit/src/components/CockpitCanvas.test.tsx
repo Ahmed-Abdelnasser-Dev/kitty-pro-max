@@ -1,8 +1,8 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { CockpitCanvas, type CockpitCanvasProps } from "./CockpitCanvas";
-import type { DesktopPane, DesktopWorkspace } from "../types";
+import type { DesktopPane, DesktopWorkspace, LayoutNode } from "../types";
 
 vi.mock("../types", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../types")>();
@@ -168,5 +168,319 @@ describe("CockpitCanvas", () => {
     fireEvent.pointerUp(window, { clientX: 520, clientY: 120 });
 
     expect(onSwapPanes).toHaveBeenCalledWith("p1", "p2");
+  });
+
+  it("renders a separator for every split node in a 2x2 layout with orientation and ratio", () => {
+    const panes = [
+      makePane("p1", "Pane 1", { type: "files" }),
+      makePane("p2", "Pane 2", { type: "system" }),
+      makePane("p3", "Pane 3", { type: "files" }),
+      makePane("p4", "Pane 4", { type: "system" }),
+    ];
+    const layoutTree: LayoutNode = {
+      type: "split",
+      axis: "row",
+      ratio_bp: 500,
+      first: {
+        type: "split",
+        axis: "col",
+        ratio_bp: 500,
+        first: { type: "leaf", pane_id: "p1" },
+        second: { type: "leaf", pane_id: "p2" },
+      },
+      second: {
+        type: "split",
+        axis: "col",
+        ratio_bp: 600,
+        first: { type: "leaf", pane_id: "p3" },
+        second: { type: "leaf", pane_id: "p4" },
+      },
+    };
+
+    renderCanvas({
+      workspace: makeWorkspace(panes),
+      visiblePanes: panes,
+      layoutTree,
+      onUpdateSplitRatio: vi.fn(),
+      onResetSplitRatio: vi.fn(),
+      onDropPane: vi.fn(),
+    });
+
+    const separators = screen.getAllByRole("separator");
+    expect(separators).toHaveLength(3);
+    expect(separators.filter((el) => el.getAttribute("aria-orientation") === "horizontal")).toHaveLength(1);
+    expect(separators.filter((el) => el.getAttribute("aria-orientation") === "vertical")).toHaveLength(2);
+    expect(separators.map((el) => el.getAttribute("aria-valuenow"))).toEqual(["50", "50", "60"]);
+  });
+
+  it("resizes and resets dividers via keyboard arrows, Shift+arrows, Home/End, Enter, and pointer drag", async () => {
+    const user = userEvent.setup();
+    const onUpdateSplitRatio = vi.fn();
+    const onResetSplitRatio = vi.fn();
+    const panes = [
+      makePane("p1", "Pane 1", { type: "files" }),
+      makePane("p2", "Pane 2", { type: "system" }),
+      makePane("p3", "Pane 3", { type: "files" }),
+    ];
+    const layoutTree: LayoutNode = {
+      type: "split",
+      axis: "col",
+      ratio_bp: 500,
+      first: { type: "leaf", pane_id: "p1" },
+      second: {
+        type: "split",
+        axis: "row",
+        ratio_bp: 500,
+        first: { type: "leaf", pane_id: "p2" },
+        second: { type: "leaf", pane_id: "p3" },
+      },
+    };
+
+    renderCanvas({
+      workspace: makeWorkspace(panes),
+      visiblePanes: panes,
+      layoutTree,
+      onUpdateSplitRatio,
+      onResetSplitRatio,
+      onDropPane: vi.fn(),
+    });
+
+    const separators = screen.getAllByRole("separator");
+    const colDivider = separators.find((el) => el.getAttribute("aria-orientation") === "vertical")!;
+    const rowDivider = separators.find((el) => el.getAttribute("aria-orientation") === "horizontal")!;
+
+    colDivider.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(onUpdateSplitRatio).toHaveBeenLastCalledWith("root", 450);
+
+    await user.keyboard("{Shift>}{ArrowRight}{/Shift}");
+    expect(onUpdateSplitRatio).toHaveBeenLastCalledWith("root", 600);
+
+    await user.keyboard("{Home}");
+    expect(onUpdateSplitRatio).toHaveBeenLastCalledWith("root", 168);
+
+    await user.keyboard("{End}");
+    expect(onUpdateSplitRatio).toHaveBeenLastCalledWith("root", 832);
+
+    await user.keyboard("{Enter}");
+    expect(onResetSplitRatio).toHaveBeenCalledWith("root");
+
+    rowDivider.focus();
+    await user.keyboard("{ArrowDown}");
+    expect(onUpdateSplitRatio).toHaveBeenLastCalledWith("root.second", 550);
+
+    await user.dblClick(rowDivider);
+    expect(onResetSplitRatio).toHaveBeenLastCalledWith("root.second");
+
+    onUpdateSplitRatio.mockClear();
+    const canvasRoot = screen.getByLabelText("Cockpit canvas");
+    const p1Region = screen.getByRole("region", { name: "Pane 1" });
+    expect(p1Region.className).toContain("pane-rect-animated");
+
+    fireEvent.pointerDown(colDivider, { button: 0, clientX: 596, clientY: 200 });
+    expect(canvasRoot).toHaveAttribute("data-layout-interacting", "true");
+    expect(p1Region.className).not.toContain("pane-rect-animated");
+    fireEvent.pointerMove(window, { clientX: 716, clientY: 200 });
+    fireEvent.pointerUp(window, { clientX: 716, clientY: 200 });
+    expect(onUpdateSplitRatio).toHaveBeenCalledWith("root", expect.any(Number));
+    expect(canvasRoot).not.toHaveAttribute("data-layout-interacting");
+    expect(p1Region.className).toContain("pane-rect-animated");
+  });
+
+  it("renders floating drag ghost and drop-zone preview ghost, and dispatches onDropPane on release", () => {
+    const onDropPane = vi.fn();
+    const onLayoutInteractingChange = vi.fn();
+    const panes = [
+      makePane("p1", "File Explorer", { type: "files" }),
+      makePane("p2", "System & Containers", { type: "system" }),
+    ];
+    const layoutTree: LayoutNode = {
+      type: "split",
+      axis: "col",
+      ratio_bp: 500,
+      first: { type: "leaf", pane_id: "p1" },
+      second: { type: "leaf", pane_id: "p2" },
+    };
+
+    renderCanvas({
+      workspace: makeWorkspace(panes),
+      visiblePanes: panes,
+      layoutTree,
+      onUpdateSplitRatio: vi.fn(),
+      onResetSplitRatio: vi.fn(),
+      onDropPane,
+      onLayoutInteractingChange,
+    });
+
+    const p1Handle = screen.getByRole("button", { name: "Reorder File Explorer" });
+    const canvasRoot = screen.getByLabelText("Cockpit canvas");
+
+    fireEvent.pointerDown(p1Handle, { button: 0, clientX: 40, clientY: 16 });
+    fireEvent.pointerMove(window, { clientX: 640, clientY: 400 });
+
+    expect(canvasRoot).toHaveAttribute("data-layout-interacting", "true");
+    expect(onLayoutInteractingChange).toHaveBeenCalledWith(true);
+
+    const dragGhost = screen.getByTestId("pane-drag-ghost");
+    expect(dragGhost).toHaveAttribute("role", "status");
+    expect(dragGhost).toHaveTextContent("File Explorer");
+
+    const dropGhost = screen.getByTestId("drop-zone-ghost");
+    expect(dropGhost).toHaveTextContent("Split Left");
+
+    fireEvent.pointerMove(window, { clientX: 600, clientY: 790 });
+    expect(screen.getByTestId("drop-zone-ghost")).toHaveTextContent("Split Bottom (Full Width)");
+
+    fireEvent.pointerUp(window, { clientX: 600, clientY: 790 });
+    expect(onDropPane).toHaveBeenCalledWith("p1", { kind: "canvas-edge", edge: "bottom" });
+    expect(screen.queryByTestId("pane-drag-ghost")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("drop-zone-ghost")).not.toBeInTheDocument();
+    expect(canvasRoot).not.toHaveAttribute("data-layout-interacting");
+    expect(onLayoutInteractingChange).toHaveBeenLastCalledWith(false);
+
+    onDropPane.mockClear();
+    fireEvent.pointerDown(p1Handle, { button: 0, clientX: 40, clientY: 16 });
+    fireEvent.pointerMove(window, { clientX: 640, clientY: 400 });
+    expect(screen.getByTestId("drop-zone-ghost")).toHaveTextContent("Split Left");
+    fireEvent.pointerUp(window, { clientX: 640, clientY: 400 });
+    expect(onDropPane).toHaveBeenCalledWith("p1", {
+      kind: "pane-edge",
+      targetPaneId: "p2",
+      edge: "left",
+    });
+
+    onDropPane.mockClear();
+    fireEvent.pointerDown(p1Handle, { button: 0, clientX: 40, clientY: 16 });
+    fireEvent.pointerMove(window, { clientX: 900, clientY: 400 });
+    expect(screen.getByTestId("drop-zone-ghost")).toHaveTextContent("Swap");
+    fireEvent.pointerUp(window, { clientX: 900, clientY: 400 });
+    expect(onDropPane).toHaveBeenCalledWith("p1", {
+      kind: "swap",
+      targetPaneId: "p2",
+    });
+  });
+
+  it("preserves existing PaneContainer DOM nodes when visiblePanes or layoutTree order changes", () => {
+    const p1 = makePane("p1", "File Explorer", { type: "files" });
+    const p2 = makePane("p2", "System & Containers", { type: "system" });
+    const initialTree: LayoutNode = {
+      type: "split",
+      axis: "col",
+      ratio_bp: 500,
+      first: { type: "leaf", pane_id: "p1" },
+      second: { type: "leaf", pane_id: "p2" },
+    };
+
+    const { rerender, props } = renderCanvas({
+      workspace: makeWorkspace([p1, p2]),
+      visiblePanes: [p1, p2],
+      layoutTree: initialTree,
+      onUpdateSplitRatio: vi.fn(),
+      onResetSplitRatio: vi.fn(),
+      onDropPane: vi.fn(),
+    });
+
+    const p1NodeBefore = screen.getByRole("region", { name: "File Explorer" });
+    const p2NodeBefore = screen.getByRole("region", { name: "System & Containers" });
+
+    const rearrangedTree: LayoutNode = {
+      type: "split",
+      axis: "col",
+      ratio_bp: 500,
+      first: { type: "leaf", pane_id: "p2" },
+      second: { type: "leaf", pane_id: "p1" },
+    };
+
+    rerender(
+      <CockpitCanvas
+        {...props}
+        workspace={makeWorkspace([p2, p1])}
+        visiblePanes={[p2, p1]}
+        layoutTree={rearrangedTree}
+      />
+    );
+
+    expect(screen.getByRole("region", { name: "File Explorer" })).toBe(p1NodeBefore);
+    expect(screen.getByRole("region", { name: "System & Containers" })).toBe(p2NodeBefore);
+    expect(parseFloat(p2NodeBefore.style.left)).toBe(0);
+    expect(parseFloat(p1NodeBefore.style.left)).toBeGreaterThan(500);
+  });
+
+  it("expands virtual width for 5+ columns and falls back to compact stack below 680px", () => {
+    let resizeCallback: ResizeObserverCallback | null = null;
+    const originalRO = globalThis.ResizeObserver;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCallback = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+
+    try {
+      const panes = ["p1", "p2", "p3", "p4", "p5"].map((id, i) =>
+        makePane(id, `Pane ${i + 1}`, { type: "files" })
+      );
+      const colTree: LayoutNode = {
+        type: "split",
+        axis: "col",
+        ratio_bp: 200,
+        first: { type: "leaf", pane_id: "p1" },
+        second: {
+          type: "split",
+          axis: "col",
+          ratio_bp: 250,
+          first: { type: "leaf", pane_id: "p2" },
+          second: {
+            type: "split",
+            axis: "col",
+            ratio_bp: 333,
+            first: { type: "leaf", pane_id: "p3" },
+            second: {
+              type: "split",
+              axis: "col",
+              ratio_bp: 500,
+              first: { type: "leaf", pane_id: "p4" },
+              second: { type: "leaf", pane_id: "p5" },
+            },
+          },
+        },
+      };
+
+      renderCanvas({
+        workspace: makeWorkspace(panes),
+        visiblePanes: panes,
+        layoutTree: colTree,
+        onUpdateSplitRatio: vi.fn(),
+        onResetSplitRatio: vi.fn(),
+        onDropPane: vi.fn(),
+      });
+
+      const stage = screen.getByTestId("cockpit-stage");
+      act(() => {
+        resizeCallback?.(
+          [{ contentRect: { width: 900, height: 700 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+
+      expect(stage.style.width).toBe("1032px");
+      expect(screen.getAllByRole("separator")).toHaveLength(4);
+      expect(parseFloat(screen.getByRole("region", { name: "Pane 1" }).style.width)).toBeGreaterThanOrEqual(200);
+
+      act(() => {
+        resizeCallback?.(
+          [{ contentRect: { width: 640, height: 700 } } as ResizeObserverEntry],
+          {} as ResizeObserver
+        );
+      });
+
+      expect(screen.queryAllByRole("separator")).toHaveLength(0);
+      expect(screen.getByRole("region", { name: "Pane 1" }).className).toContain("min-h-[220px]");
+    } finally {
+      globalThis.ResizeObserver = originalRO;
+    }
   });
 });
