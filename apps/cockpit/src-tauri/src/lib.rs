@@ -516,6 +516,7 @@ pub fn run() {
             browser_store::browser_get_state,
             browser_store::browser_save_pane_state,
             browser_store::browser_record_history,
+            browser_store::browser_update_history_meta,
             browser_store::browser_delete_history_entry,
             browser_store::browser_clear_workspace_history,
             open_external_url,

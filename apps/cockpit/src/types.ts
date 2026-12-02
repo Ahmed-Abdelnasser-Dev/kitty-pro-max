@@ -262,6 +262,18 @@ export const api = {
       title,
       faviconUrl,
     }),
+  browserUpdateHistoryMeta: (
+    workspaceId: string,
+    resolvedUrl: string,
+    title: string | null = null,
+    faviconUrl: string | null = null
+  ) =>
+    invoke<BrowserHistoryEntry[]>("browser_update_history_meta", {
+      workspaceId,
+      resolvedUrl,
+      title,
+      faviconUrl,
+    }),
   browserDeleteHistoryEntry: (workspaceId: string, entryId: string) =>
     invoke<BrowserHistoryEntry[]>("browser_delete_history_entry", { workspaceId, entryId }),
   browserClearWorkspaceHistory: (workspaceId: string) =>

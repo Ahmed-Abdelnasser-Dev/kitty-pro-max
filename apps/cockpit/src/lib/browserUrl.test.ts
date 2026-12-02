@@ -104,8 +104,10 @@ describe("parseBrowserInput", () => {
 });
 
 describe("isLocalDevUrl", () => {
-  it("detects loopback URLs across localhost, 127.0.0.1, and [::1]", () => {
+  it("detects loopback URLs across localhost, *.localhost, 127.0.0.1, and [::1]", () => {
     expect(isLocalDevUrl("http://localhost:5173")).toBe(true);
+    expect(isLocalDevUrl("http://app.localhost:5173")).toBe(true);
+    expect(isLocalDevUrl("https://api.localhost/health")).toBe(true);
     expect(isLocalDevUrl("https://localhost:8443/app")).toBe(true);
     expect(isLocalDevUrl("http://127.0.0.1:3000")).toBe(true);
     expect(isLocalDevUrl("http://[::1]:8080")).toBe(true);
@@ -114,6 +116,8 @@ describe("isLocalDevUrl", () => {
   it("returns false for null, invalid, and non-loopback URLs", () => {
     expect(isLocalDevUrl(null)).toBe(false);
     expect(isLocalDevUrl("")).toBe(false);
+    expect(isLocalDevUrl("http://notlocalhost:5173")).toBe(false);
+    expect(isLocalDevUrl("http://.localhost:5173")).toBe(false);
     expect(isLocalDevUrl("https://github.com")).toBe(false);
     expect(isLocalDevUrl("http://example.com:8080")).toBe(false);
   });

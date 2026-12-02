@@ -113,10 +113,26 @@ export function isLocalDevUrl(url: string | null): boolean {
   if (!parsed) return false;
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
 
-  const host = parsed.hostname.toLowerCase();
-  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (host === "localhost" || (host.endsWith(".localhost") && host.length > ".localhost".length)) {
+    return true;
+  }
   if (host === "[::1]" || host === "::1") return true;
   return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/**
+ * Returns `true` when `url` is a generated DuckDuckGo search URL.
+ */
+export function isSearchUrl(url: string | null): boolean {
+  if (!url) return false;
+  const parsed = tryParseUrl(url.trim());
+  if (!parsed) return false;
+  const host = parsed.hostname.toLowerCase();
+  return (
+    (host === "duckduckgo.com" || host === "www.duckduckgo.com") &&
+    parsed.searchParams.has("q")
+  );
 }
 
 /**

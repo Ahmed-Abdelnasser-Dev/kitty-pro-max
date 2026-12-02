@@ -303,6 +303,66 @@ impl BrowserStore {
         Ok(updated)
     }
 
+    pub fn update_history_meta(
+        &mut self,
+        workspace_id: &str,
+        resolved_url: &str,
+        title: Option<String>,
+        favicon_url: Option<String>,
+    ) -> Result<Vec<HistoryEntry>, String> {
+        let clean_workspace = workspace_id.trim();
+        let clean_url = resolved_url.trim();
+        if clean_workspace.is_empty() || clean_url.is_empty() {
+            return Ok(self
+                .state
+                .history_by_workspace
+                .get(clean_workspace)
+                .cloned()
+                .unwrap_or_default());
+        }
+
+        let Some(entries) = self.state.history_by_workspace.get_mut(clean_workspace) else {
+            return Ok(Vec::new());
+        };
+
+        let target_key = normalized_history_key(HistoryKind::Url, "", clean_url);
+        let clean_title = title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .map(str::to_string);
+        let clean_favicon = favicon_url.as_deref().and_then(sanitize_favicon_url);
+
+        if clean_title.is_none() && clean_favicon.is_none() {
+            return Ok(entries.clone());
+        }
+
+        let mut changed = false;
+        for entry in entries.iter_mut() {
+            if normalized_history_key(HistoryKind::Url, "", &entry.resolved_url) != target_key {
+                continue;
+            }
+            if let Some(ref t) = clean_title
+                && entry.title != *t
+            {
+                entry.title = t.clone();
+                changed = true;
+            }
+            if let Some(ref fav) = clean_favicon
+                && entry.favicon_url.as_ref() != Some(fav)
+            {
+                entry.favicon_url = Some(fav.clone());
+                changed = true;
+            }
+        }
+
+        let updated = entries.clone();
+        if changed {
+            self.persist()?;
+        }
+        Ok(updated)
+    }
+
     pub fn delete_history_entry(
         &mut self,
         workspace_id: &str,
@@ -414,6 +474,18 @@ pub fn browser_clear_workspace_history(
 ) -> Result<(), String> {
     let mut guard = store.lock().map_err(|e| e.to_string())?;
     guard.clear_workspace_history(&workspace_id)
+}
+
+#[tauri::command]
+pub fn browser_update_history_meta(
+    workspace_id: String,
+    resolved_url: String,
+    title: Option<String>,
+    favicon_url: Option<String>,
+    store: State<'_, Mutex<BrowserStore>>,
+) -> Result<Vec<HistoryEntry>, String> {
+    let mut guard = store.lock().map_err(|e| e.to_string())?;
+    guard.update_history_meta(&workspace_id, &resolved_url, title, favicon_url)
 }
 
 #[cfg(test)]
@@ -727,5 +799,78 @@ mod tests {
 
         let reloaded = BrowserStore::load(path);
         assert_eq!(reloaded.snapshot().panes["p1"].tabs[0].favicon_url, None);
+    }
+
+    #[test]
+    fn update_history_meta_updates_title_and_favicon_without_touching_visits_or_timestamp() {
+        let dir = TempDir::new().expect("tempdir");
+        let path = dir.path().join("browser-state.json");
+        let mut store = BrowserStore::load(path.clone());
+
+        store
+            .record_history_at(
+                "ws-1".into(),
+                HistoryKind::Url,
+                "https://vitejs.dev".into(),
+                "https://vitejs.dev".into(),
+                "vitejs.dev".into(),
+                None,
+                5_000,
+            )
+            .expect("record ws-1 url");
+        store
+            .record_history_at(
+                "ws-2".into(),
+                HistoryKind::Url,
+                "https://vitejs.dev".into(),
+                "https://vitejs.dev/".into(),
+                "Keep WS2".into(),
+                None,
+                6_000,
+            )
+            .expect("record ws-2 url");
+
+        let updated = store
+            .update_history_meta(
+                "ws-1",
+                "https://vitejs.dev/",
+                Some("  Vite Docs  ".into()),
+                Some("https://vitejs.dev/logo.svg".into()),
+            )
+            .expect("update meta");
+
+        assert_eq!(updated.len(), 1);
+        assert_eq!(updated[0].title, "Vite Docs");
+        assert_eq!(
+            updated[0].favicon_url.as_deref(),
+            Some("https://vitejs.dev/logo.svg")
+        );
+        assert_eq!(updated[0].visit_count, 1);
+        assert_eq!(updated[0].last_visited_ms, 5_000);
+
+        // Blank title and unsafe favicon must be ignored.
+        let after_noop = store
+            .update_history_meta(
+                "ws-1",
+                "https://vitejs.dev/",
+                Some("   ".into()),
+                Some("javascript:alert(1)".into()),
+            )
+            .expect("noop update");
+        assert_eq!(after_noop[0].title, "Vite Docs");
+        assert_eq!(
+            after_noop[0].favicon_url.as_deref(),
+            Some("https://vitejs.dev/logo.svg")
+        );
+
+        let reloaded = BrowserStore::load(path);
+        let ws1 = &reloaded.snapshot().history_by_workspace["ws-1"];
+        assert_eq!(ws1[0].title, "Vite Docs");
+        assert_eq!(ws1[0].visit_count, 1);
+        assert_eq!(ws1[0].last_visited_ms, 5_000);
+
+        let ws2 = &reloaded.snapshot().history_by_workspace["ws-2"];
+        assert_eq!(ws2[0].title, "Keep WS2");
+        assert_eq!(ws2[0].favicon_url, None);
     }
 }

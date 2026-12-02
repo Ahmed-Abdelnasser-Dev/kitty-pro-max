@@ -21,6 +21,7 @@ vi.mock("../types", async (importOriginal) => {
       browserGetState: vi.fn(),
       browserSavePaneState: vi.fn().mockResolvedValue(undefined),
       browserRecordHistory: vi.fn().mockResolvedValue([]),
+      browserUpdateHistoryMeta: vi.fn().mockResolvedValue([]),
       browserDeleteHistoryEntry: vi.fn().mockResolvedValue([]),
       browserClearWorkspaceHistory: vi.fn().mockResolvedValue(undefined),
       browserShow: vi.fn().mockResolvedValue(undefined),
@@ -758,5 +759,170 @@ describe("BrowserPane", () => {
     await waitFor(() =>
       expect(screen.getByRole("menu", { name: /history/i })).not.toHaveTextContent("Tauri")
     );
+  });
+
+  it("keeps BrowserErrorCard visible and does not re-show webview when trailing browser-navigated (loading: false) arrives after load error", async () => {
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(errHandler).toBeDefined());
+    await waitFor(() => expect(navHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    vi.mocked(api.browserShow).mockClear();
+    vi.mocked(api.browserHide).mockClear();
+
+    act(() => {
+      errHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "http://localhost:5173",
+        category: "connection_refused",
+        code: "ERR_CONNECTION_REFUSED",
+        message: "Connection refused",
+      });
+      navHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "http://localhost:5173/",
+        loading: false,
+        can_go_back: false,
+        can_go_forward: false,
+        progress: 1,
+      });
+    });
+
+    await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-1", tabId));
+    expect(screen.getByText(/Dev server isn't responding at localhost:5173/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(api.browserShow).not.toHaveBeenCalled();
+    expect(api.browserRecordHistory).not.toHaveBeenCalled();
+  });
+
+  it("updates history metadata on browser-tab-meta, records in-page link visits, and preserves stored title on history selection", async () => {
+    const user = userEvent.setup();
+    vi.mocked(api.browserGetState).mockResolvedValueOnce({
+      panes: {},
+      history_by_workspace: {
+        "ws-1": [
+          {
+            id: "h-vite",
+            kind: "url",
+            query_or_url: "https://vitejs.dev",
+            resolved_url: "https://vitejs.dev/",
+            title: "vitejs.dev",
+            favicon_url: null,
+            last_visited_ms: 200,
+            visit_count: 1,
+          },
+        ],
+      },
+    });
+
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="https://vitejs.dev/" />);
+    await waitFor(() => expect(navHandler).toBeDefined());
+    await waitFor(() => expect(metaHandler).toBeDefined());
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+    const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
+
+    // Live title & favicon arrive -> updates browser history meta and menu display
+    act(() => {
+      metaHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        title: "Vite Docs",
+        favicon_url: "https://vitejs.dev/logo.svg",
+      });
+    });
+
+    expect(api.browserUpdateHistoryMeta).toHaveBeenCalledWith(
+      "ws-1",
+      "https://vitejs.dev/",
+      "Vite Docs",
+      "https://vitejs.dev/logo.svg"
+    );
+
+    // In-page link navigation commits a new URL -> records URL visit
+    act(() => {
+      navHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "https://vitejs.dev/guide/",
+        loading: true,
+        can_go_back: true,
+        can_go_forward: false,
+        progress: 0.25,
+      });
+    });
+    act(() => {
+      metaHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        title: "Getting Started | Vite",
+        favicon_url: "https://vitejs.dev/logo.svg",
+      });
+    });
+    act(() => {
+      navHandler!({
+        pane_id: "pane-1",
+        tab_id: tabId,
+        url: "https://vitejs.dev/guide/",
+        loading: false,
+        can_go_back: true,
+        can_go_forward: false,
+        progress: 1,
+      });
+    });
+
+    expect(api.browserRecordHistory).toHaveBeenCalledWith(
+      "ws-1",
+      "url",
+      "https://vitejs.dev/guide/",
+      "https://vitejs.dev/guide/",
+      "Getting Started | Vite",
+      "https://vitejs.dev/logo.svg"
+    );
+
+    // Open history menu: "Vite Docs" and its favicon are visible; clicking it does not clobber "Vite Docs"
+    vi.mocked(api.browserRecordHistory).mockClear();
+    await user.click(screen.getByRole("button", { name: /Workspace history/i }));
+    const menu = await screen.findByRole("menu", { name: /history/i });
+    expect(menu).toHaveTextContent("Vite Docs");
+    expect(menu.querySelector('img[src="https://vitejs.dev/logo.svg"]')).not.toBeNull();
+
+    await user.click(screen.getByRole("menuitem", { name: /Vite Docs/i }));
+    expect(api.browserRecordHistory).toHaveBeenCalledWith(
+      "ws-1",
+      "url",
+      "https://vitejs.dev",
+      "https://vitejs.dev/",
+      "Vite Docs",
+      "https://vitejs.dev/logo.svg"
+    );
+    expect(screen.getByRole("tab")).toHaveTextContent("Vite Docs");
+  });
+
+  it("closes BrowserHistoryMenu when Tabbing past all controls inside addressBoxRef", async () => {
+    const user = userEvent.setup();
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+
+    const urlInput = screen.getByRole("textbox", { name: "Page URL" });
+    await user.click(urlInput);
+    expect(await screen.findByRole("menu", { name: /history/i })).toBeInTheDocument();
+
+    // First Tab moves to "Workspace history" button inside addressBoxRef -> stays open
+    await user.tab();
+    expect(screen.getByRole("button", { name: /Workspace history/i })).toHaveFocus();
+    expect(screen.getByRole("menu", { name: /history/i })).toBeInTheDocument();
+
+    // Second Tab moves to "Copy URL" button inside addressBoxRef -> stays open
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Copy URL" })).toHaveFocus();
+    expect(screen.getByRole("menu", { name: /history/i })).toBeInTheDocument();
+
+    // Third Tab leaves addressBoxRef (moves to Zoom out) -> menu closes
+    await user.tab();
+    expect(screen.getByRole("button", { name: "Zoom out" })).toHaveFocus();
+    expect(screen.queryByRole("menu", { name: /history/i })).not.toBeInTheDocument();
   });
 });

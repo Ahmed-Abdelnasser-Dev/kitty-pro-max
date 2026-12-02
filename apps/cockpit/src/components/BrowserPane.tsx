@@ -18,7 +18,12 @@ import {
   Search,
   X,
 } from "lucide-react";
-import { classifyUrlTrust, isLocalDevUrl, parseBrowserInput } from "../lib/browserUrl";
+import {
+  classifyUrlTrust,
+  isLocalDevUrl,
+  isSearchUrl,
+  parseBrowserInput,
+} from "../lib/browserUrl";
 import {
   api,
   type BrowserFindResultPayload,
@@ -77,6 +82,85 @@ function deriveFallbackTitle(url: string | null): string {
   } catch {
     return url;
   }
+}
+
+function normalizeUrlForCompare(url: string | null): string {
+  if (!url) return "";
+  const trimmed = url.trim();
+  if (!trimmed) return "";
+  try {
+    return new URL(trimmed).href;
+  } catch {
+    return trimmed.toLowerCase();
+  }
+}
+
+function updateLocalHistoryMeta(
+  entries: BrowserHistoryEntry[],
+  resolvedUrl: string,
+  title: string | null,
+  faviconUrl: string | null
+): BrowserHistoryEntry[] {
+  const targetKey = normalizeUrlForCompare(resolvedUrl);
+  if (!targetKey) return entries;
+  let changed = false;
+  const next = entries.map((entry) => {
+    if (normalizeUrlForCompare(entry.resolved_url) !== targetKey) return entry;
+    const nextTitle = title && title.trim() ? title.trim() : entry.title;
+    const nextFavicon = faviconUrl ?? entry.favicon_url;
+    if (nextTitle === entry.title && nextFavicon === entry.favicon_url) return entry;
+    changed = true;
+    return { ...entry, title: nextTitle, favicon_url: nextFavicon };
+  });
+  return changed ? next : entries;
+}
+
+function upsertLocalHistoryUrl(
+  entries: BrowserHistoryEntry[],
+  kind: BrowserHistoryKind,
+  queryOrUrl: string,
+  resolvedUrl: string,
+  title: string,
+  faviconUrl: string | null
+): BrowserHistoryEntry[] {
+  const key =
+    kind === "search"
+      ? queryOrUrl.trim().replace(/\s+/g, " ").toLowerCase()
+      : normalizeUrlForCompare(resolvedUrl);
+  if (!key) return entries;
+  const now = Date.now();
+  const idx = entries.findIndex((e) => {
+    if (e.kind !== kind) return false;
+    const eKey =
+      e.kind === "search"
+        ? e.query_or_url.trim().replace(/\s+/g, " ").toLowerCase()
+        : normalizeUrlForCompare(e.resolved_url);
+    return eKey === key;
+  });
+  if (idx >= 0) {
+    const existing = entries[idx];
+    const updated: BrowserHistoryEntry = {
+      ...existing,
+      query_or_url: queryOrUrl,
+      resolved_url: resolvedUrl,
+      title: title.trim() || existing.title,
+      favicon_url: faviconUrl ?? existing.favicon_url,
+      last_visited_ms: now,
+      visit_count: existing.visit_count + 1,
+    };
+    return [updated, ...entries.slice(0, idx), ...entries.slice(idx + 1)];
+  }
+  const created: BrowserHistoryEntry = {
+    id: `local-${now}-${Math.random().toString(36).slice(2, 7)}`,
+    kind,
+    query_or_url: queryOrUrl,
+    resolved_url: resolvedUrl,
+    title: title.trim() || deriveFallbackTitle(resolvedUrl),
+    favicon_url: faviconUrl,
+    last_visited_ms: now,
+    visit_count: 1,
+  };
+  return [created, ...entries];
 }
 
 function createInitialTab(initialUrl: string): BrowserTabState {
@@ -209,6 +293,10 @@ export function WebpageView({
   const mutatedTabsRef = useRef(false);
   const createdTabsRef = useRef<Set<string>>(new Set());
   const closedTabsRef = useRef<Set<string>>(new Set());
+  const erroredTabsRef = useRef<Set<string>>(new Set());
+  const lastRecordedUrlByTabRef = useRef<Map<string, string>>(
+    initialTab.url ? new Map([[initialTab.id, normalizeUrlForCompare(initialTab.url)]]) : new Map()
+  );
   const nativeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   const mountedRef = useRef(true);
   const syncRef = useRef<(() => void) | null>(null);
@@ -304,6 +392,17 @@ export function WebpageView({
             const validActive = savedPane.tabs.some((t) => t.id === savedPane.active_tab_id)
               ? savedPane.active_tab_id
               : savedPane.tabs[0].id;
+            erroredTabsRef.current.clear();
+            lastRecordedUrlByTabRef.current.clear();
+            for (const savedTab of savedPane.tabs) {
+              if (savedTab.url) {
+                lastRecordedUrlByTabRef.current.set(
+                  savedTab.id,
+                  normalizeUrlForCompare(savedTab.url)
+                );
+              }
+            }
+            tabsRef.current = savedPane.tabs;
             setTabs(savedPane.tabs);
             setTabsVisible(savedPane.tabs_visible);
             setActiveTabId(validActive);
@@ -363,6 +462,11 @@ export function WebpageView({
         const knownTab = tabsRef.current.some((t) => t.id === payload.tab_id);
         if (!knownTab) return;
 
+        if (payload.loading) {
+          erroredTabsRef.current.delete(payload.tab_id);
+        }
+        const isErrored = !payload.loading && erroredTabsRef.current.has(payload.tab_id);
+
         setRuntimes((prev) => {
           const cur = prev[payload.tab_id] ?? DEFAULT_RUNTIME;
           return {
@@ -373,37 +477,88 @@ export function WebpageView({
               progress: payload.progress,
               canGoBack: payload.can_go_back,
               canGoForward: payload.can_go_forward,
-              error: payload.loading ? cur.error : null,
+              error: payload.loading ? null : cur.error,
               hasCommittedFirstPaint:
-                cur.hasCommittedFirstPaint || !payload.loading || payload.progress > 0,
+                cur.hasCommittedFirstPaint || (!payload.loading && cur.error === null) || payload.progress > 0,
             },
           };
         });
 
         const nextUrl = payload.url && payload.url.trim().length > 0 ? payload.url : null;
-        if (nextUrl) {
-          setTabs((prev) => {
-            let changed = false;
-            const next = prev.map((t) => {
-              if (t.id !== payload.tab_id || t.url === nextUrl) return t;
-              changed = true;
-              return {
-                ...t,
-                url: nextUrl,
-                title: t.title === "New Tab" ? deriveFallbackTitle(nextUrl) : t.title,
-              };
-            });
-            if (changed) {
-              persistPaneState(next, activeTabIdRef.current, tabsVisibleRef.current);
+        if (nextUrl && !isErrored) {
+          let changed = false;
+          let updatedTab: BrowserTabState | undefined;
+          const nextTabs = tabsRef.current.map((t) => {
+            if (t.id !== payload.tab_id) return t;
+            const prevNorm = normalizeUrlForCompare(t.url);
+            const nextNorm = normalizeUrlForCompare(nextUrl);
+            const urlChanged = t.url !== nextUrl;
+            const navigatedToNewPage = t.url !== null && prevNorm !== nextNorm;
+            if (!urlChanged) {
+              updatedTab = t;
+              return t;
             }
-            return changed ? next : prev;
+            changed = true;
+            const nextTitle =
+              payload.loading && navigatedToNewPage
+                ? deriveFallbackTitle(nextUrl)
+                : t.title === "New Tab"
+                  ? deriveFallbackTitle(nextUrl)
+                  : t.title;
+            const nextFavicon = payload.loading && navigatedToNewPage ? null : t.favicon_url;
+            updatedTab = {
+              ...t,
+              url: nextUrl,
+              title: nextTitle,
+              favicon_url: nextFavicon,
+            };
+            return updatedTab;
           });
+          if (changed) {
+            tabsRef.current = nextTabs;
+            setTabs(nextTabs);
+            persistPaneState(nextTabs, activeTabIdRef.current, tabsVisibleRef.current);
+          }
 
           if (
             payload.tab_id === activeTabIdRef.current &&
             document.activeElement !== inputRef.current
           ) {
             setUrlInput(nextUrl);
+          }
+
+          if (!payload.loading && !isSearchUrl(nextUrl)) {
+            const normalizedNext = normalizeUrlForCompare(nextUrl);
+            if (lastRecordedUrlByTabRef.current.get(payload.tab_id) !== normalizedNext) {
+              lastRecordedUrlByTabRef.current.set(payload.tab_id, normalizedNext);
+              const recordedTitle = updatedTab?.title || deriveFallbackTitle(nextUrl);
+              const recordedFavicon = updatedTab?.favicon_url ?? null;
+              setHistoryEntries((prev) =>
+                upsertLocalHistoryUrl(
+                  prev,
+                  "url",
+                  nextUrl,
+                  nextUrl,
+                  recordedTitle,
+                  recordedFavicon
+                )
+              );
+              void api
+                .browserRecordHistory?.(
+                  workspaceId,
+                  "url",
+                  nextUrl,
+                  nextUrl,
+                  recordedTitle,
+                  recordedFavicon
+                )
+                ?.then((entries) => {
+                  if (Array.isArray(entries) && entries.length > 0) {
+                    setHistoryEntries(entries);
+                  }
+                })
+                .catch(() => {});
+            }
           }
         }
       })
@@ -412,26 +567,48 @@ export function WebpageView({
     register(
       api.onBrowserTabMeta?.((payload) => {
         if (payload.pane_id !== paneId) return;
-        const knownTab = tabsRef.current.some((t) => t.id === payload.tab_id);
-        if (!knownTab) return;
+        const currentTab = tabsRef.current.find((t) => t.id === payload.tab_id);
+        if (!currentTab) return;
 
-        setTabs((prev) => {
-          let changed = false;
-          const next = prev.map((t) => {
-            if (t.id !== payload.tab_id) return t;
-            const nextTitle =
-              payload.title && payload.title.trim().length > 0 ? payload.title.trim() : t.title;
-            const nextFavicon =
-              payload.favicon_url !== undefined ? payload.favicon_url : t.favicon_url;
-            if (nextTitle === t.title && nextFavicon === t.favicon_url) return t;
-            changed = true;
-            return { ...t, title: nextTitle, favicon_url: nextFavicon };
-          });
-          if (changed) {
-            persistPaneState(next, activeTabIdRef.current, tabsVisibleRef.current);
-          }
-          return changed ? next : prev;
+        const cleanTitle =
+          payload.title && payload.title.trim().length > 0 ? payload.title.trim() : null;
+        const cleanFavicon =
+          payload.favicon_url !== undefined ? payload.favicon_url : undefined;
+
+        let changed = false;
+        const nextTabs = tabsRef.current.map((t) => {
+          if (t.id !== payload.tab_id) return t;
+          const nextTitle = cleanTitle ?? t.title;
+          const nextFavicon = cleanFavicon !== undefined ? cleanFavicon : t.favicon_url;
+          if (nextTitle === t.title && nextFavicon === t.favicon_url) return t;
+          changed = true;
+          return { ...t, title: nextTitle, favicon_url: nextFavicon };
         });
+        if (changed) {
+          tabsRef.current = nextTabs;
+          setTabs(nextTabs);
+          persistPaneState(nextTabs, activeTabIdRef.current, tabsVisibleRef.current);
+        }
+
+        if (
+          currentTab.url &&
+          !isSearchUrl(currentTab.url) &&
+          (cleanTitle !== null || (cleanFavicon !== undefined && cleanFavicon !== null))
+        ) {
+          const targetUrl = currentTab.url;
+          const metaFavicon = cleanFavicon ?? null;
+          setHistoryEntries((prev) =>
+            updateLocalHistoryMeta(prev, targetUrl, cleanTitle, metaFavicon)
+          );
+          void api
+            .browserUpdateHistoryMeta?.(workspaceId, targetUrl, cleanTitle, metaFavicon)
+            ?.then((entries) => {
+              if (Array.isArray(entries) && entries.length > 0) {
+                setHistoryEntries(entries);
+              }
+            })
+            .catch(() => {});
+        }
       })
     );
 
@@ -441,6 +618,7 @@ export function WebpageView({
         const knownTab = tabsRef.current.some((t) => t.id === payload.tab_id);
         if (!knownTab) return;
 
+        erroredTabsRef.current.add(payload.tab_id);
         setRetryingTabId((cur) => (cur === payload.tab_id ? null : cur));
         setRuntimes((prev) => {
           const cur = prev[payload.tab_id] ?? DEFAULT_RUNTIME;
@@ -479,6 +657,7 @@ export function WebpageView({
               ]
             : [...currentTabs, created];
 
+        tabsRef.current = nextTabs;
         setTabs(nextTabs);
         setActiveTabId(created.id);
         setRuntimes((prev) => ({
@@ -506,7 +685,7 @@ export function WebpageView({
         unlisten();
       }
     };
-  }, [paneId, persistPaneState]);
+  }, [paneId, persistPaneState, workspaceId]);
 
   // Glue the active tab's native webview to hostRef bounds, hiding it when
   // showing Quick-Jump New Tab, BrowserErrorCard, or any covering overlay.
@@ -615,6 +794,7 @@ export function WebpageView({
 
   const retryTabNavigation = useCallback(
     (tabId: string, targetUrl: string, onDone?: () => void) => {
+      erroredTabsRef.current.delete(tabId);
       setRuntimes((prev) => {
         const cur = prev[tabId] ?? DEFAULT_RUNTIME;
         return {
@@ -622,22 +802,21 @@ export function WebpageView({
           [tabId]: { ...cur, error: null, loading: true, progress: 0.1 },
         };
       });
-      setTabs((prev) => {
-        let changed = false;
-        const next = prev.map((t) => {
-          if (t.id !== tabId || t.url === targetUrl) return t;
-          changed = true;
-          return {
-            ...t,
-            url: targetUrl,
-            title: t.title === "New Tab" ? deriveFallbackTitle(targetUrl) : t.title,
-          };
-        });
-        if (changed) {
-          persistPaneState(next, activeTabIdRef.current, tabsVisibleRef.current);
-        }
-        return changed ? next : prev;
+      let changed = false;
+      const nextTabs = tabsRef.current.map((t) => {
+        if (t.id !== tabId || t.url === targetUrl) return t;
+        changed = true;
+        return {
+          ...t,
+          url: targetUrl,
+          title: t.title === "New Tab" ? deriveFallbackTitle(targetUrl) : t.title,
+        };
       });
+      if (changed) {
+        tabsRef.current = nextTabs;
+        setTabs(nextTabs);
+        persistPaneState(nextTabs, activeTabIdRef.current, tabsVisibleRef.current);
+      }
       if (tabId === activeTabIdRef.current && document.activeElement !== inputRef.current) {
         setUrlInput(targetUrl);
       }
@@ -686,23 +865,38 @@ export function WebpageView({
   }, [activeError, activeAutoRetry, activeTab.id, retryTabNavigation]);
 
   const navigateTabTo = useCallback(
-    (url: string, historyKind: BrowserHistoryKind = "url", queryOrUrl: string = url) => {
+    (
+      url: string,
+      historyKind: BrowserHistoryKind = "url",
+      queryOrUrl: string = url,
+      presetMeta?: { title?: string | null; faviconUrl?: string | null }
+    ) => {
       mutatedTabsRef.current = true;
       setHydrated(true);
       const targetTab = tabsRef.current.find((t) => t.id === activeTabIdRef.current) ?? activeTab;
       const prevUrl = targetTab.url;
       const fallbackTitle =
-        historyKind === "search" ? queryOrUrl : deriveFallbackTitle(url);
+        presetMeta?.title?.trim() ||
+        (historyKind === "search" ? queryOrUrl : deriveFallbackTitle(url));
+      const initialFavicon =
+        presetMeta?.faviconUrl !== undefined
+          ? presetMeta.faviconUrl
+          : prevUrl === url
+            ? targetTab.favicon_url
+            : null;
 
+      erroredTabsRef.current.delete(targetTab.id);
+      lastRecordedUrlByTabRef.current.set(targetTab.id, normalizeUrlForCompare(url));
       setUrlError(null);
       setCommandError(null);
       setUrlInput(url);
 
       const nextTabs = tabsRef.current.map((t) =>
         t.id === targetTab.id
-          ? { ...t, url, title: fallbackTitle, favicon_url: prevUrl === url ? t.favicon_url : null }
+          ? { ...t, url, title: fallbackTitle, favicon_url: initialFavicon }
           : t
       );
+      tabsRef.current = nextTabs;
       setTabs(nextTabs);
       setRuntimes((prev) => ({
         ...prev,
@@ -732,6 +926,16 @@ export function WebpageView({
         );
       }
 
+      setHistoryEntries((prev) =>
+        upsertLocalHistoryUrl(
+          prev,
+          historyKind,
+          queryOrUrl,
+          url,
+          fallbackTitle,
+          initialFavicon
+        )
+      );
       void api
         .browserRecordHistory?.(
           workspaceId,
@@ -739,10 +943,12 @@ export function WebpageView({
           queryOrUrl,
           url,
           fallbackTitle,
-          null
+          initialFavicon
         )
         ?.then((entries) => {
-          if (Array.isArray(entries)) setHistoryEntries(entries);
+          if (Array.isArray(entries) && entries.length > 0) {
+            setHistoryEntries(entries);
+          }
         })
         .catch(() => {});
 
@@ -775,7 +981,10 @@ export function WebpageView({
       setHistoryOpen(false);
       setHistorySelectedIndex(-1);
       inputRef.current?.blur();
-      navigateTabTo(entry.resolved_url, entry.kind, entry.query_or_url);
+      navigateTabTo(entry.resolved_url, entry.kind, entry.query_or_url, {
+        title: entry.title || deriveFallbackTitle(entry.resolved_url),
+        faviconUrl: entry.favicon_url,
+      });
     },
     [navigateTabTo]
   );
@@ -816,6 +1025,7 @@ export function WebpageView({
     setHydrated(true);
     const created = createNewTabState(null);
     const nextTabs = [...tabsRef.current, created];
+    tabsRef.current = nextTabs;
     setTabs(nextTabs);
     setActiveTabId(created.id);
     setFindOpen(false);
@@ -834,6 +1044,8 @@ export function WebpageView({
       if (idx < 0) return;
 
       closedTabsRef.current.add(tabId);
+      erroredTabsRef.current.delete(tabId);
+      lastRecordedUrlByTabRef.current.delete(tabId);
       if (createdTabsRef.current.has(tabId)) {
         createdTabsRef.current.delete(tabId);
       }
@@ -844,6 +1056,7 @@ export function WebpageView({
         void enqueueNative(() => api.browserCloseTab?.(paneId, tabId));
         const resetTab = createNewTabState(null);
         const nextTabs = [resetTab];
+        tabsRef.current = nextTabs;
         setTabs(nextTabs);
         setActiveTabId(resetTab.id);
         setRuntimes({});
@@ -863,6 +1076,7 @@ export function WebpageView({
         const adjacent = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? nextTabs[0];
         nextActiveId = adjacent.id;
       }
+      tabsRef.current = nextTabs;
       setTabs(nextTabs);
       setActiveTabId(nextActiveId);
       setRuntimes((prev) => {
@@ -1099,11 +1313,18 @@ export function WebpageView({
       >
         <button
           type="button"
-          onClick={() =>
+          onClick={() => {
+            const tabId = activeTab.id;
+            erroredTabsRef.current.delete(tabId);
+            setRuntimes((prev) => {
+              const cur = prev[tabId];
+              if (!cur?.error) return prev;
+              return { ...prev, [tabId]: { ...cur, error: null } };
+            });
             void api
-              .browserGoBack(paneId, activeTab.id)
-              .catch((err) => setCommandError(String(err)))
-          }
+              .browserGoBack(paneId, tabId)
+              .catch((err) => setCommandError(String(err)));
+          }}
           disabled={!activeRuntime.canGoBack || activeTab.url === null}
           aria-label="Back"
           title="Back"
@@ -1115,11 +1336,18 @@ export function WebpageView({
 
         <button
           type="button"
-          onClick={() =>
+          onClick={() => {
+            const tabId = activeTab.id;
+            erroredTabsRef.current.delete(tabId);
+            setRuntimes((prev) => {
+              const cur = prev[tabId];
+              if (!cur?.error) return prev;
+              return { ...prev, [tabId]: { ...cur, error: null } };
+            });
             void api
-              .browserGoForward(paneId, activeTab.id)
-              .catch((err) => setCommandError(String(err)))
-          }
+              .browserGoForward(paneId, tabId)
+              .catch((err) => setCommandError(String(err)));
+          }}
           disabled={!activeRuntime.canGoForward || activeTab.url === null}
           aria-label="Forward"
           title="Forward"
@@ -1147,11 +1375,22 @@ export function WebpageView({
         ) : (
           <button
             type="button"
-            onClick={() =>
+            onClick={() => {
+              const tabId = activeTab.id;
+              erroredTabsRef.current.delete(tabId);
+              setRuntimes((prev) => ({
+                ...prev,
+                [tabId]: {
+                  ...(prev[tabId] ?? DEFAULT_RUNTIME),
+                  error: null,
+                  loading: true,
+                  progress: 0.1,
+                },
+              }));
               void api
-                .browserReload(paneId, activeTab.id)
-                .catch((err) => setCommandError(String(err)))
-            }
+                .browserReload(paneId, tabId)
+                .catch((err) => setCommandError(String(err)));
+            }}
             disabled={activeTab.url === null}
             aria-label="Reload page"
             title="Reload page"
@@ -1165,6 +1404,12 @@ export function WebpageView({
         {/* Smart Address Bar */}
         <div
           ref={addressBoxRef}
+          onBlur={(e) => {
+            if (!addressBoxRef.current?.contains(e.relatedTarget as Node | null)) {
+              setHistoryOpen(false);
+              setHistorySelectedIndex(-1);
+            }
+          }}
           className="relative ml-1 flex h-[28px] min-w-0 flex-1 items-center gap-1.5 rounded-[6px] px-2"
           style={{
             background: "var(--color-bg-canvas)",
@@ -1225,12 +1470,6 @@ export function WebpageView({
               setHistoryFilterActive(false);
               setHistorySelectedIndex(-1);
               setHistoryOpen(true);
-            }}
-            onBlur={(e) => {
-              if (!addressBoxRef.current?.contains(e.relatedTarget as Node | null)) {
-                setHistoryOpen(false);
-                setHistorySelectedIndex(-1);
-              }
             }}
             onChange={(e) => {
               setUrlInput(e.target.value);
@@ -1658,9 +1897,7 @@ export function WebpageView({
                       <button
                         key={entry.id}
                         type="button"
-                        onClick={() =>
-                          navigateTabTo(entry.resolved_url, "url", entry.query_or_url)
-                        }
+                        onClick={() => handleSelectHistoryEntry(entry)}
                         className="flex min-w-0 items-center gap-2.5 rounded-[8px] px-3 py-2 text-left transition-colors hover:bg-[var(--color-bg-hover)] active:scale-[0.99]"
                         style={{
                           background: "var(--color-bg-surface)",
@@ -1701,9 +1938,7 @@ export function WebpageView({
                       <button
                         key={entry.id}
                         type="button"
-                        onClick={() =>
-                          navigateTabTo(entry.resolved_url, "search", entry.query_or_url)
-                        }
+                        onClick={() => handleSelectHistoryEntry(entry)}
                         className="inline-flex max-w-full items-center gap-1.5 rounded-[9999px] px-3 py-1.5 text-[12px] transition-colors hover:bg-[var(--color-bg-hover)] active:scale-[0.98]"
                         style={{
                           background: "var(--color-bg-surface)",

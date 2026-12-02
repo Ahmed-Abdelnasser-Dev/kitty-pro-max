@@ -169,6 +169,7 @@ pub struct BrowserFindResultPayload {
 #[derive(Default)]
 struct NavCaps {
     loading: AtomicBool,
+    failed: AtomicBool,
     can_go_back: AtomicBool,
     can_go_forward: AtomicBool,
 }
@@ -242,13 +243,18 @@ pub fn parse_browser_url(raw: &str) -> Result<Url, String> {
     }
 }
 
+fn is_localhost_domain(domain: &str) -> bool {
+    let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+    lower == "localhost" || (lower.ends_with(".localhost") && lower.len() > ".localhost".len())
+}
+
 fn parse_local_probe_target(raw: &str) -> Option<Vec<SocketAddr>> {
     let url = parse_browser_url(raw).ok()?;
     let port = url.port_or_known_default()?;
     match url.host()? {
         url::Host::Ipv4(ip) if ip.is_loopback() => Some(vec![SocketAddr::new(IpAddr::V4(ip), port)]),
         url::Host::Ipv6(ip) if ip.is_loopback() => Some(vec![SocketAddr::new(IpAddr::V6(ip), port)]),
-        url::Host::Domain(domain) if domain.eq_ignore_ascii_case("localhost") => Some(vec![
+        url::Host::Domain(domain) if is_localhost_domain(domain) => Some(vec![
             SocketAddr::from(([127, 0, 0, 1], port)),
             SocketAddr::from(([0, 0, 0, 0, 0, 0, 0, 1], port)),
         ]),
@@ -256,7 +262,7 @@ fn parse_local_probe_target(raw: &str) -> Option<Vec<SocketAddr>> {
     }
 }
 
-/// Returns `true` only for `http(s)` URLs targeting `localhost`, `127.0.0.1`/loopback IPv4, or `[::1]`.
+/// Returns `true` only for `http(s)` URLs targeting `localhost`, `*.localhost`, `127.0.0.1`/loopback IPv4, or `[::1]`.
 #[must_use]
 pub fn is_local_probe_url(raw: &str) -> bool {
     parse_local_probe_target(raw).is_some()
@@ -417,6 +423,11 @@ fn create<R: Runtime>(
         .on_page_load(move |webview, payload| {
             let loading = payload.event() == PageLoadEvent::Started;
             nav_caps.loading.store(loading, Ordering::Relaxed);
+            if loading {
+                nav_caps.failed.store(false, Ordering::Relaxed);
+            } else if nav_caps.failed.load(Ordering::Relaxed) {
+                return;
+            }
             let _ = webview.emit_to(
                 "main",
                 NAV_EVENT,
@@ -858,7 +869,7 @@ pub async fn browser_clear_find(
 #[tauri::command]
 pub async fn browser_probe_local(url: String) -> Result<bool, String> {
     let Some(addrs) = parse_local_probe_target(&url) else {
-        return Err("only loopback URLs (localhost, 127.0.0.1, ::1) can be probed".into());
+        return Err("only loopback URLs (localhost, *.localhost, 127.0.0.1, ::1) can be probed".into());
     };
     let res = tokio::time::timeout(
         Duration::from_millis(500),
@@ -886,6 +897,7 @@ pub fn close_for_panes<R: Runtime>(app: &AppHandle<R>, pane_ids: Vec<String>) {
     let app = app.clone();
     // Off the command thread: sync commands run on the main thread.
     tauri::async_runtime::spawn(async move {
+        let _guard = SHOW_LOCK.lock().await;
         for (label, webview) in app.webviews() {
             if pane_ids.iter().any(|pane_id| is_label_for_pane(&label, pane_id)) {
                 let _ = webview.close();
@@ -924,7 +936,7 @@ mod win_hooks {
     };
     use webview2_com::{
         HistoryChangedEventHandler, NavigationCompletedEventHandler,
-        WebMessageReceivedEventHandler, take_pwstr,
+        NavigationStartingEventHandler, WebMessageReceivedEventHandler, take_pwstr,
     };
     use windows_core::{BOOL, PWSTR};
 
@@ -1016,6 +1028,12 @@ mod win_hooks {
             return;
         };
 
+        let start_caps = Arc::clone(&caps);
+        let start_handler = NavigationStartingEventHandler::create(Box::new(move |_sender, _args| {
+            start_caps.failed.store(false, Ordering::Relaxed);
+            Ok(())
+        }));
+
         let nav_app = app.clone();
         let nav_pane = pane_id.clone();
         let nav_tab = tab_id.clone();
@@ -1042,6 +1060,7 @@ mod win_hooks {
 
             if let Some(status) = failed_status {
                 let (code, message) = describe_web_error(status);
+                nav_caps.failed.store(true, Ordering::Relaxed);
                 nav_caps.loading.store(false, Ordering::Relaxed);
                 let _ = nav_app.emit_to(
                     "main",
@@ -1056,6 +1075,7 @@ mod win_hooks {
                     },
                 );
             } else {
+                nav_caps.failed.store(false, Ordering::Relaxed);
                 let (can_go_back, can_go_forward) = unsafe { query_nav_caps(&core, &nav_caps) };
                 nav_caps.finish(can_go_back, can_go_forward);
                 let _ = nav_app.emit_to(
@@ -1084,6 +1104,9 @@ mod win_hooks {
                 return Ok(());
             };
             let (can_go_back, can_go_forward) = unsafe { query_nav_caps(&core, &hist_caps) };
+            if hist_caps.failed.load(Ordering::Relaxed) {
+                return Ok(());
+            }
             let loading = hist_caps.loading.load(Ordering::Relaxed);
             let url = unsafe { current_source(&core) };
             let _ = hist_app.emit_to(
@@ -1117,10 +1140,12 @@ mod win_hooks {
             Ok(())
         }));
 
+        let mut start_token: i64 = 0;
         let mut nav_token: i64 = 0;
         let mut hist_token: i64 = 0;
         let mut msg_token: i64 = 0;
         unsafe {
+            let _ = core.add_NavigationStarting(&start_handler, &mut start_token);
             let _ = core.add_NavigationCompleted(&nav_handler, &mut nav_token);
             let _ = core.add_HistoryChanged(&hist_handler, &mut hist_token);
             let _ = core.add_WebMessageReceived(&msg_handler, &mut msg_token);
@@ -1161,6 +1186,13 @@ mod linux_hooks {
             lc_caps.can_go_forward.store(can_fwd, Ordering::Relaxed);
             let loading = !matches!(event, LoadEvent::Finished);
             lc_caps.loading.store(loading, Ordering::Relaxed);
+            if matches!(event, LoadEvent::Started) {
+                lc_caps.failed.store(false, Ordering::Relaxed);
+            } else if matches!(event, LoadEvent::Finished)
+                && lc_caps.failed.load(Ordering::Relaxed)
+            {
+                return;
+            }
             let progress = if loading {
                 wv.estimated_load_progress().clamp(0.05, 0.99)
             } else {
@@ -1187,7 +1219,9 @@ mod linux_hooks {
         let prog_tab = tab_id.clone();
         let prog_caps = Arc::clone(&caps);
         inner.connect_estimated_load_progress_notify(move |wv| {
-            if !prog_caps.loading.load(Ordering::Relaxed) {
+            if !prog_caps.loading.load(Ordering::Relaxed)
+                || prog_caps.failed.load(Ordering::Relaxed)
+            {
                 return;
             }
             let can_back = wv.can_go_back();
@@ -1244,6 +1278,7 @@ mod linux_hooks {
             let message = error.message().to_string();
             let category = classify_error_code(&message);
             let code = format!("{}:{}", error.domain().as_str(), error.code());
+            lf_caps.failed.store(true, Ordering::Relaxed);
             lf_caps.loading.store(false, Ordering::Relaxed);
             let _ = lf_app.emit_to(
                 "main",
@@ -1414,8 +1449,12 @@ mod tests {
     #[test]
     fn probe_local_accepts_only_loopback_hosts() {
         assert!(is_local_probe_url("http://localhost:5173"));
+        assert!(is_local_probe_url("http://app.localhost:5173"));
+        assert!(is_local_probe_url("https://api.localhost/health"));
         assert!(is_local_probe_url("http://127.0.0.1:3000"));
         assert!(is_local_probe_url("http://[::1]:8080"));
+        assert!(!is_local_probe_url("http://notlocalhost:5173"));
+        assert!(!is_local_probe_url("http://.localhost:5173"));
         assert!(!is_local_probe_url("https://example.com"));
         assert!(!is_local_probe_url("javascript:alert(1)"));
     }
@@ -1488,10 +1527,25 @@ mod tests {
     #[test]
     fn cancelled_navigation_clears_loading_state() {
         let caps = NavCaps::default();
+        assert!(!caps.failed.load(Ordering::Relaxed));
         caps.loading.store(true, Ordering::Relaxed);
         caps.finish(true, false);
         assert!(!caps.loading.load(Ordering::Relaxed));
+        assert!(!caps.failed.load(Ordering::Relaxed));
         assert!(caps.can_go_back.load(Ordering::Relaxed));
         assert!(!caps.can_go_forward.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn nav_caps_failed_flag_tracks_load_failure_until_next_start() {
+        let caps = NavCaps::default();
+        caps.loading.store(true, Ordering::Relaxed);
+        caps.failed.store(true, Ordering::Relaxed);
+        caps.loading.store(false, Ordering::Relaxed);
+        assert!(caps.failed.load(Ordering::Relaxed));
+
+        caps.failed.store(false, Ordering::Relaxed);
+        caps.loading.store(true, Ordering::Relaxed);
+        assert!(!caps.failed.load(Ordering::Relaxed));
     }
 }
