@@ -42,6 +42,7 @@ import { CockpitCanvas } from "./components/CockpitCanvas";
 import { StatusBar } from "./components/StatusBar";
 
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1200, height: 800 };
+const MISSING_LAYOUT_COMMAND_RE = /set_workspace_layout_tree.*not found|unknown command/i;
 
 function measureCanvasViewport(): ViewportSize {
   if (typeof document === "undefined") return DEFAULT_VIEWPORT;
@@ -236,6 +237,11 @@ export function App() {
     );
   }, [activeWs]);
 
+  const applyServerSnapshot = useCallback((next: BootstrapSnapshot) => {
+    persistSeqRef.current += 1;
+    setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
+  }, []);
+
   const sendLayoutTreePersist = useCallback(
     (
       seq: number,
@@ -248,10 +254,14 @@ export function App() {
         .setWorkspaceLayoutTree(workspaceId, layout, layoutTree, paneOrder)
         .then((next) => {
           if (seq === persistSeqRef.current && next && Array.isArray(next.workspaces)) {
-            setSnap(next);
+            setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
           }
         })
-        .catch((e) => setErrorBanner(String(e)));
+        .catch((e) => {
+          if (!MISSING_LAYOUT_COMMAND_RE.test(String(e))) {
+            setErrorBanner(String(e));
+          }
+        });
     },
     []
   );
@@ -339,7 +349,7 @@ export function App() {
       try {
         const res = await api.openPane(activeWs.id, kind, forceNew, title);
         if (!res.created) {
-          setSnap((prev) => mergeSnapshotPreservingTrees(prev, res.snapshot));
+          applyServerSnapshot(res.snapshot);
           return;
         }
 
@@ -385,7 +395,7 @@ export function App() {
         setErrorBanner(String(e));
       }
     },
-    [activeWs, activeLayoutTree, sendLayoutTreePersist]
+    [activeWs, activeLayoutTree, applyServerSnapshot, sendLayoutTreePersist]
   );
 
   const handleSwitchWorkspace = useCallback(
@@ -394,20 +404,23 @@ export function App() {
       setPendingWorkspaceId(workspaceId);
       try {
         const next = await api.switchWorkspace(workspaceId);
-        setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
+        applyServerSnapshot(next);
       } catch (e) {
         setErrorBanner(String(e));
       } finally {
         setPendingWorkspaceId(null);
       }
     },
-    [flushPendingPersist]
+    [applyServerSnapshot, flushPendingPersist]
   );
 
-  const handleRenameWorkspace = useCallback(async (workspaceId: string, newName: string) => {
-    const next = await api.renameWorkspace(workspaceId, newName);
-    setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
-  }, []);
+  const handleRenameWorkspace = useCallback(
+    async (workspaceId: string, newName: string) => {
+      const next = await api.renameWorkspace(workspaceId, newName);
+      applyServerSnapshot(next);
+    },
+    [applyServerSnapshot]
+  );
 
   const handleRequestRemoveWorkspace = useCallback(async (workspace: DesktopWorkspace) => {
     const ptyPanes = workspace.panes.filter(
@@ -420,14 +433,17 @@ export function App() {
     setRemoveCandidate({ workspace, activeProcessCount });
   }, []);
 
-  const handleFocusPane = useCallback(async (workspaceId: string, paneId: string) => {
-    try {
-      const next = await api.focusPane(workspaceId, paneId);
-      setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
-    } catch (e) {
-      setErrorBanner(String(e));
-    }
-  }, []);
+  const handleFocusPane = useCallback(
+    async (workspaceId: string, paneId: string) => {
+      try {
+        const next = await api.focusPane(workspaceId, paneId);
+        applyServerSnapshot(next);
+      } catch (e) {
+        setErrorBanner(String(e));
+      }
+    },
+    [applyServerSnapshot]
+  );
 
   const handleDirtyChange = useCallback((paneId: string, dirty: boolean) => {
     setDirtyPanes((prev) => {
@@ -452,12 +468,12 @@ export function App() {
       }
       try {
         const next = await api.closePane(activeWs.id, pane.id);
-        setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
+        applyServerSnapshot(next);
       } catch (e) {
         setErrorBanner(String(e));
       }
     },
-    [activeWs, dirtyPanes]
+    [activeWs, dirtyPanes, applyServerSnapshot]
   );
 
   const handleApplyLayoutPreset = useCallback(
@@ -781,7 +797,7 @@ export function App() {
             if (!activeWs) return;
             void api
               .updatePaneUrl(activeWs.id, paneId, url)
-              .then((next) => setSnap((prev) => mergeSnapshotPreservingTrees(prev, next)))
+              .then(applyServerSnapshot)
               .catch(() => {});
           }}
           onDirtyChange={handleDirtyChange}
@@ -808,7 +824,7 @@ export function App() {
         onBrowseFolder={() => api.pickWorkspaceFolder()}
         onCreate={async (rootDir, name) => {
           const next = await api.createWorkspace(rootDir, name);
-          setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
+          applyServerSnapshot(next);
         }}
       />
 
@@ -833,7 +849,7 @@ export function App() {
           if (activeWs && closeCandidate) {
             void api
               .closePane(activeWs.id, closeCandidate.pane.id)
-              .then((next) => setSnap((prev) => mergeSnapshotPreservingTrees(prev, next)))
+              .then(applyServerSnapshot)
               .catch((e) => setErrorBanner(String(e)));
           }
           setCloseCandidate(null);
@@ -849,7 +865,7 @@ export function App() {
           if (removeCandidate) {
             void api
               .removeWorkspace(removeCandidate.workspace.id)
-              .then((next) => setSnap((prev) => mergeSnapshotPreservingTrees(prev, next)))
+              .then(applyServerSnapshot)
               .catch((e) => setErrorBanner(String(e)));
           }
           setRemoveCandidate(null);

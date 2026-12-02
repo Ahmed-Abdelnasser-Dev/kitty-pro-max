@@ -368,4 +368,102 @@ describe("App dynamic layout wiring", () => {
       ["p1", "p2", "p3"]
     );
   });
+
+  it("ignores stale setWorkspaceLayoutTree responses after switchWorkspace and suppresses missing-command errors", async () => {
+    const user = userEvent.setup();
+    const ws1: DesktopWorkspace = {
+      id: "ws-1",
+      name: "Workspace One",
+      root_dir: "/tmp/ws-1",
+      git_branch: "main",
+      layout: "split50_50",
+      layout_tree: {
+        type: "split",
+        axis: "col",
+        ratio_bp: 500,
+        first: { type: "leaf", pane_id: "p1" },
+        second: { type: "leaf", pane_id: "p2" },
+      },
+      focused_pane_id: "p1",
+      panes: [makePane("p1", "Files"), makePane("p2", "System")],
+    };
+    const ws2: DesktopWorkspace = {
+      id: "ws-2",
+      name: "Workspace Two",
+      root_dir: "/tmp/ws-2",
+      git_branch: "main",
+      layout: "split70_30",
+      focused_pane_id: "p3",
+      panes: [makePane("p3", "Files 3")],
+    };
+
+    const initialSnap: BootstrapSnapshot = {
+      workspaces: [ws1, ws2],
+      active_workspace_id: "ws-1",
+      available_shells: [],
+      suggested_folders: [],
+      integrations: [],
+    };
+    const ws2ActiveSnap: BootstrapSnapshot = {
+      workspaces: [ws1, ws2],
+      active_workspace_id: "ws-2",
+      available_shells: [],
+      suggested_folders: [],
+      integrations: [],
+    };
+
+    let resolveSlowPersist: ((snap: BootstrapSnapshot) => void) | undefined;
+    vi.mocked(api.getBootstrapState).mockResolvedValueOnce(initialSnap);
+    vi.mocked(api.setWorkspaceLayoutTree).mockImplementationOnce(
+      () =>
+        new Promise<BootstrapSnapshot>((resolve) => {
+          resolveSlowPersist = resolve;
+        })
+    );
+    vi.mocked(api.switchWorkspace).mockResolvedValueOnce(ws2ActiveSnap);
+
+    render(<App />);
+    const divider = await screen.findByRole("separator", { name: "Resize panes" });
+
+    // Start dragging divider on ws-1 (schedules 150ms debounced persist)
+    fireEvent.pointerDown(divider, { button: 0, clientX: 596, clientY: 200 });
+    fireEvent.pointerMove(window, { clientX: 700, clientY: 200 });
+
+    // Switch to ws-2 within 150ms (flushes ws-1 persist in-flight, then switches to ws-2)
+    await user.click(screen.getByRole("button", { name: "Switch workspace: Workspace One" }));
+    await user.click(screen.getByRole("menuitem", { name: "Workspace Two" }));
+
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "Switch workspace: Workspace Two" })
+      ).toBeInTheDocument()
+    );
+    expect(api.setWorkspaceLayoutTree).toHaveBeenCalledTimes(1);
+
+    // Slow ws-1 persist resolves AFTER switchWorkspace("ws-2") with active_workspace_id: "ws-1"
+    await act(async () => {
+      resolveSlowPersist?.(initialSnap);
+      await Promise.resolve();
+    });
+
+    // Must remain on Workspace Two, never reverted to Workspace One
+    expect(
+      screen.getByRole("button", { name: "Switch workspace: Workspace Two" })
+    ).toBeInTheDocument();
+
+    // Missing-command error from un-rebuilt Rust backend is ignored quietly
+    vi.mocked(api.setWorkspaceLayoutTree).mockRejectedValueOnce(
+      new Error("Command set_workspace_layout_tree not found")
+    );
+    await user.click(screen.getByRole("button", { name: /Layout:/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Columns" }));
+    await waitFor(() => expect(api.setWorkspaceLayoutTree).toHaveBeenCalledTimes(2));
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+
+    // Real IPC errors still surface an error banner
+    vi.mocked(api.setWorkspaceLayoutTree).mockRejectedValueOnce(new Error("Disk full"));
+    await user.click(screen.getByRole("button", { name: /Layout:/i }));
+    await user.click(screen.getByRole("menuitem", { name: "Rows" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Disk full");
+  });
 });

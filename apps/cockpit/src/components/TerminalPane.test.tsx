@@ -218,6 +218,7 @@ describe("TerminalPane startup and remount behavior", () => {
     });
     const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
 
+    const originalRO = globalThis.ResizeObserver;
     let resizeCb: ResizeObserverCallback | null = null;
     class MockResizeObserver {
       constructor(cb: ResizeObserverCallback) {
@@ -276,6 +277,7 @@ describe("TerminalPane startup and remount behavior", () => {
       vi.advanceTimersByTime(200);
       expect(api.ptyResize).not.toHaveBeenCalled();
     } finally {
+      globalThis.ResizeObserver = originalRO;
       rafSpy.mockRestore();
       cancelRafSpy.mockRestore();
       vi.useRealTimers();
