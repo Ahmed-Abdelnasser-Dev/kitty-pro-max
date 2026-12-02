@@ -213,23 +213,45 @@ export function TerminalPane({
     };
     void setup();
 
+    let resizeFrame: number | null = null;
+    let resizeTimer: ReturnType<typeof setTimeout> | null = null;
+
     const ro = new ResizeObserver(() => {
-      if (!fitRef.current || !termRef.current) return;
-      try {
-        fitRef.current.fit();
+      if (disposed || resizeFrame !== null) return;
+      resizeFrame = requestAnimationFrame(() => {
+        resizeFrame = null;
+        if (disposed || !fitRef.current || !termRef.current) return;
+        try {
+          fitRef.current.fit();
+        } catch {
+          // Ignore transient resize errors while unmounting
+          return;
+        }
         if (!ptyReady) return;
-        const cols = Math.max(20, termRef.current.cols);
-        const rows = Math.max(5, termRef.current.rows);
-        void api.ptyResize(paneId, cols, rows).catch(() => {});
-      } catch {
-        // Ignore transient resize errors while unmounting
-      }
+        if (resizeTimer !== null) {
+          clearTimeout(resizeTimer);
+        }
+        resizeTimer = setTimeout(() => {
+          resizeTimer = null;
+          if (disposed || !termRef.current) return;
+          const { cols, rows } = readGridSize();
+          void api.ptyResize(paneId, cols, rows).catch(() => {});
+        }, 80);
+      });
     });
     ro.observe(el);
 
     return () => {
       disposed = true;
       ro.disconnect();
+      if (resizeFrame !== null) {
+        cancelAnimationFrame(resizeFrame);
+        resizeFrame = null;
+      }
+      if (resizeTimer !== null) {
+        clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
       dataSub.dispose();
       unlistenOut?.();
       unlistenExit?.();

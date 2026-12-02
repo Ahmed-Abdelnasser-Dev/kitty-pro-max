@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ArrowLeft, ArrowRight, ArrowUp, ExternalLink, FileCode2, Folder, RefreshCw, Save, X } from "lucide-react";
+import { ArrowLeft, ArrowRight, ArrowUp, ExternalLink, FileCode2, Folder, Globe, RefreshCw, Save, X } from "lucide-react";
 import { isRoot, parentDir } from "../lib/paths";
 import { api, type DirEntryItem, type TelemetrySnapshot } from "../types";
 
@@ -641,8 +641,9 @@ function normalizeWebUrl(raw: string): string | null {
   return `${isLocal ? "http" : "https"}://${trimmed}`;
 }
 
-/** Native webviews draw above all HTML, so hide them while these are open. */
-const COVERING_OVERLAY_SELECTOR = '[aria-modal="true"], [role="menu"]';
+/** Native webviews draw above all HTML, so hide them while these are open or layout is interacting. */
+const LAYOUT_INTERACTING_SELECTOR = '[data-layout-interacting="true"]';
+const COVERING_OVERLAY_SELECTOR = `[aria-modal="true"], [role="menu"], ${LAYOUT_INTERACTING_SELECTOR}`;
 
 export function WebpageView({
   paneId,
@@ -658,6 +659,7 @@ export function WebpageView({
   const [urlError, setUrlError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [isLayoutInteracting, setIsLayoutInteracting] = useState(false);
   const hostRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   // URL the webview is created with; later navigation happens inside the webview.
@@ -711,7 +713,9 @@ export function WebpageView({
     const tick = () => {
       if (disposed) return;
       const r = host.getBoundingClientRect();
-      const covered = document.querySelector(COVERING_OVERLAY_SELECTOR) !== null;
+      const interacting = document.querySelector(LAYOUT_INTERACTING_SELECTOR) !== null;
+      const covered = interacting || document.querySelector(COVERING_OVERLAY_SELECTOR) !== null;
+      setIsLayoutInteracting((prev) => (prev === interacting ? prev : interacting));
       const visible = !covered && r.width >= 2 && r.height >= 2;
       if (!visible) {
         if (shown) {
@@ -838,9 +842,38 @@ export function WebpageView({
       <div
         ref={hostRef}
         data-testid="browser-host"
-        className="min-h-0 w-full flex-1"
+        className="relative flex min-h-0 w-full flex-1 items-center justify-center p-4"
         style={{ background: "var(--color-bg-canvas)" }}
-      />
+      >
+        {isLayoutInteracting && (
+          <div
+            className="flex max-w-full flex-col items-center gap-1.5 rounded-[10px] px-4 py-3 text-center"
+            style={{
+              background: "var(--color-bg-surface)",
+              border: "1px solid var(--color-border-subtle)",
+              color: "var(--color-text-secondary)",
+            }}
+          >
+            <Globe
+              size={18}
+              aria-hidden="true"
+              style={{ color: "var(--color-accent)" }}
+            />
+            <span
+              className="max-w-[280px] truncate text-[12px] font-medium"
+              style={{ color: "var(--color-text-primary)" }}
+            >
+              {activeUrl}
+            </span>
+            <span
+              className="text-[11.5px]"
+              style={{ color: "var(--color-text-muted)" }}
+            >
+              Adjusting layout...
+            </span>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

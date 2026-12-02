@@ -238,6 +238,24 @@ describe("PaneViews", () => {
       await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7"));
     });
 
+    it("hides the webview and renders a styled placeholder notice while layout is interacting", async () => {
+      render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
+      await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+
+      const canvas = document.createElement("div");
+      canvas.setAttribute("data-layout-interacting", "true");
+      document.body.appendChild(canvas);
+
+      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7"));
+      const host = screen.getByTestId("browser-host");
+      expect(host).toHaveTextContent("Adjusting layout...");
+      expect(host).toHaveTextContent("http://localhost:5173");
+
+      canvas.remove();
+      await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(2));
+      expect(screen.queryByText("Adjusting layout...")).not.toBeInTheDocument();
+    });
+
     it("blocks unsafe schemes with an accessible alert", async () => {
       const user = userEvent.setup();
       render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
