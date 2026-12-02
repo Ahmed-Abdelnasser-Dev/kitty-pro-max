@@ -2,11 +2,9 @@ import { useEffect, useRef, useState } from "react";
 import {
   Check,
   ChevronDown,
-  Columns2,
   Cpu,
   Folder,
   Globe,
-  Maximize2,
   Moon,
   PanelLeft,
   Plus,
@@ -21,13 +19,9 @@ import type {
   PaneKind,
   ShellOption,
 } from "../types";
+import type { LayoutPresetId } from "../layout";
 import { AGENT_BRAND, AgentBrandIcon } from "./BrandIcons";
-
-const LAYOUT_META: Record<LayoutPreset, { label: string; short: string }> = {
-  split70_30: { label: "70/30 Split", short: "70/30" },
-  split50_50: { label: "50/50 Split", short: "50/50" },
-  focus: { label: "Focus", short: "Focus" },
-};
+import { LayoutPicker } from "./LayoutPicker";
 
 export interface TopBarProps {
   sidebarOpen: boolean;
@@ -40,11 +34,14 @@ export interface TopBarProps {
   onNewWorkspace: () => void;
   onOpenPalette: () => void;
   onOpenPane: (kind: PaneKind, forceNew: boolean, title?: string | null) => void;
-  onCycleLayout: () => void;
+  onApplyLayoutPreset?: (preset: LayoutPresetId) => void;
+  onEqualizeLayout?: () => void;
+  onToggleFocus?: () => void;
+  onCycleLayout?: () => void;
   onToggleTheme: () => void;
 }
 
-type OpenMenu = "workspaces" | "new" | null;
+type OpenMenu = "workspaces" | "new" | "layout" | null;
 
 function handleMenuKeyNavigation(
   e: React.KeyboardEvent<HTMLDivElement>,
@@ -88,33 +85,46 @@ export function TopBar({
   onNewWorkspace,
   onOpenPalette,
   onOpenPane,
+  onApplyLayoutPreset,
+  onEqualizeLayout,
+  onToggleFocus,
   onCycleLayout,
   onToggleTheme,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
   const wsContainerRef = useRef<HTMLDivElement | null>(null);
   const newContainerRef = useRef<HTMLDivElement | null>(null);
+  const layoutContainerRef = useRef<HTMLDivElement | null>(null);
   const wsTriggerRef = useRef<HTMLButtonElement | null>(null);
   const newTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const layoutTriggerRef = useRef<HTMLButtonElement | null>(null);
   const wsMenuRef = useRef<HTMLDivElement | null>(null);
   const newMenuRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!openMenu) return;
 
+    const containerRefs: Record<
+      Exclude<OpenMenu, null>,
+      React.RefObject<HTMLDivElement | null>
+    > = {
+      workspaces: wsContainerRef,
+      new: newContainerRef,
+      layout: layoutContainerRef,
+    };
+    const triggerRefs: Record<
+      Exclude<OpenMenu, null>,
+      React.RefObject<HTMLButtonElement | null>
+    > = {
+      workspaces: wsTriggerRef,
+      new: newTriggerRef,
+      layout: layoutTriggerRef,
+    };
+
     const onMouseDown = (e: MouseEvent) => {
       const target = e.target as Node;
-      if (
-        openMenu === "workspaces" &&
-        wsContainerRef.current &&
-        !wsContainerRef.current.contains(target)
-      ) {
-        setOpenMenu(null);
-      } else if (
-        openMenu === "new" &&
-        newContainerRef.current &&
-        !newContainerRef.current.contains(target)
-      ) {
+      const activeContainer = containerRefs[openMenu].current;
+      if (activeContainer && !activeContainer.contains(target)) {
         setOpenMenu(null);
       }
     };
@@ -124,8 +134,7 @@ export function TopBar({
         e.preventDefault();
         const prev = openMenu;
         setOpenMenu(null);
-        if (prev === "workspaces") wsTriggerRef.current?.focus();
-        else if (prev === "new") newTriggerRef.current?.focus();
+        triggerRefs[prev].current?.focus();
       }
     };
 
@@ -144,7 +153,6 @@ export function TopBar({
 
   const hasWorkspace = activeWorkspace !== null;
   const layoutKey: LayoutPreset = activeWorkspace?.layout ?? "split70_30";
-  const layoutMeta = LAYOUT_META[layoutKey];
   const themeLabel = theme === "dark" ? "Switch to light theme" : "Switch to dark theme";
   const shells = availableShells.length > 0
     ? availableShells
@@ -486,26 +494,25 @@ export function TopBar({
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={!hasWorkspace}
-          onClick={onCycleLayout}
-          aria-label={`Layout: ${layoutMeta.label}`}
-          title={
-            hasWorkspace
-              ? `Layout: ${layoutMeta.label} (Ctrl+Alt+F)`
-              : "Create a workspace first"
+        <LayoutPicker
+          hasWorkspace={hasWorkspace}
+          activeLayout={layoutKey}
+          isOpen={openMenu === "layout"}
+          onToggleOpen={() => setOpenMenu((m) => (m === "layout" ? null : "layout"))}
+          onClose={() => setOpenMenu(null)}
+          onMenuKeyDown={(e, menuEl) =>
+            handleMenuKeyNavigation(e, menuEl, () => {
+              setOpenMenu(null);
+              layoutTriggerRef.current?.focus();
+            })
           }
-          className="flex min-h-[28px] min-w-[28px] items-center justify-center gap-1 rounded-[7px] px-2 py-1 text-[11.5px] font-medium transition-colors hover:bg-[var(--color-bg-hover)] active:scale-[0.97] disabled:cursor-not-allowed disabled:opacity-40"
-          style={{ color: "var(--color-text-secondary)" }}
-        >
-          {layoutKey === "focus" ? (
-            <Maximize2 size={14} aria-hidden="true" />
-          ) : (
-            <Columns2 size={14} aria-hidden="true" />
-          )}
-          <span className="hidden xl:inline">{layoutMeta.short}</span>
-        </button>
+          onApplyLayoutPreset={onApplyLayoutPreset}
+          onEqualizeLayout={onEqualizeLayout}
+          onToggleFocus={onToggleFocus}
+          onCycleLayout={onCycleLayout}
+          containerRef={layoutContainerRef}
+          triggerRef={layoutTriggerRef}
+        />
 
         <button
           type="button"
