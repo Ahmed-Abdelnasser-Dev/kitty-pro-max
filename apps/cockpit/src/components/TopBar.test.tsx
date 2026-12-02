@@ -57,7 +57,6 @@ function renderTopBar(overrides: Partial<TopBarProps> = {}) {
     onApplyLayoutPreset: vi.fn(),
     onEqualizeLayout: vi.fn(),
     onToggleFocus: vi.fn(),
-    onCycleLayout: vi.fn(),
     onToggleTheme: vi.fn(),
     ...overrides,
   };

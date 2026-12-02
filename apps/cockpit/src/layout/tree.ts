@@ -30,6 +30,9 @@ export function dedupeIds(ids: string[]): string[] {
  * receives an equal share (1 / nodes.length) of the axis span.
  */
 export function buildProportionalChain(axis: SplitAxis, nodes: LayoutNode[]): LayoutNode {
+  if (nodes.length === 0) {
+    throw new Error("buildProportionalChain requires at least one node");
+  }
   if (nodes.length === 1) return nodes[0];
   return {
     type: "split",

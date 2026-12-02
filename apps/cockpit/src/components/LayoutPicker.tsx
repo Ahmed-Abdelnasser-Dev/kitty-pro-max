@@ -143,7 +143,6 @@ export interface LayoutPickerProps {
   onApplyLayoutPreset?: (preset: LayoutPresetId) => void;
   onEqualizeLayout?: () => void;
   onToggleFocus?: () => void;
-  onCycleLayout?: () => void;
   containerRef: React.RefObject<HTMLDivElement | null>;
   triggerRef: React.RefObject<HTMLButtonElement | null>;
 }
@@ -158,7 +157,6 @@ export function LayoutPicker({
   onApplyLayoutPreset,
   onEqualizeLayout,
   onToggleFocus,
-  onCycleLayout,
   containerRef,
   triggerRef,
 }: LayoutPickerProps) {
@@ -268,11 +266,7 @@ export function LayoutPicker({
             aria-keyshortcuts="Control+Alt+F"
             aria-current={isFocusActive ? "true" : undefined}
             onClick={() => {
-              if (onToggleFocus) {
-                onToggleFocus();
-              } else {
-                onCycleLayout?.();
-              }
+              onToggleFocus?.();
               onClose();
             }}
             className="flex min-h-[30px] w-full items-center gap-2 rounded-[6px] px-2.5 py-1.5 text-left text-[12.5px] transition-colors hover:bg-[var(--color-bg-hover)]"

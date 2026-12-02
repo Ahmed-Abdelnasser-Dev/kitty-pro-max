@@ -529,6 +529,7 @@ describe("CockpitCanvas", () => {
 
       const stage = screen.getByTestId("cockpit-stage");
       expect(stage.className).toContain("min-h-full");
+      expect(stage.className).toContain("relative");
       const singlePane = screen.getByRole("region", { name: "Pane 1" });
       expect(singlePane.className).toContain("flex-1");
       expect(singlePane.style.height).toBe("700px");
@@ -553,5 +554,97 @@ describe("CockpitCanvas", () => {
     } finally {
       globalThis.ResizeObserver = originalRO;
     }
+  });
+
+  it("resets active Pane and divider drag state when workspace.id or Focus mode changes mid-drag", () => {
+    const onDropPane = vi.fn();
+    const onUpdateSplitRatio = vi.fn();
+    const panes = [
+      makePane("p1", "File Explorer", { type: "files" }),
+      makePane("p2", "System & Containers", { type: "system" }),
+    ];
+    const layoutTree: LayoutNode = {
+      type: "split",
+      axis: "col",
+      ratio_bp: 500,
+      first: { type: "leaf", pane_id: "p1" },
+      second: { type: "leaf", pane_id: "p2" },
+    };
+
+    const { rerender, props } = renderCanvas({
+      workspace: makeWorkspace(panes),
+      visiblePanes: panes,
+      layoutTree,
+      onDropPane,
+      onUpdateSplitRatio,
+      onResetSplitRatio: vi.fn(),
+    });
+
+    const canvasRoot = screen.getByLabelText("Cockpit canvas");
+    const p1Handle = screen.getByRole("button", { name: "Reorder File Explorer" });
+
+    // Start a Pane drag, then switch workspace.id mid-drag
+    fireEvent.pointerDown(p1Handle, { button: 0, clientX: 40, clientY: 16 });
+    fireEvent.pointerMove(window, { clientX: 640, clientY: 400 });
+    expect(canvasRoot).toHaveAttribute("data-layout-interacting", "true");
+    expect(screen.getByTestId("pane-drag-ghost")).toBeInTheDocument();
+    expect(screen.getByTestId("drop-zone-ghost")).toBeInTheDocument();
+
+    const ws2: DesktopWorkspace = {
+      ...makeWorkspace(panes),
+      id: "ws-2",
+      name: "workspace-two",
+    };
+    rerender(<CockpitCanvas {...props} workspace={ws2} />);
+
+    expect(canvasRoot).not.toHaveAttribute("data-layout-interacting");
+    expect(screen.queryByTestId("pane-drag-ghost")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("drop-zone-ghost")).not.toBeInTheDocument();
+
+    fireEvent.pointerUp(window, { clientX: 640, clientY: 400 });
+    expect(onDropPane).not.toHaveBeenCalled();
+
+    // Start a divider drag, then enter Focus mode mid-drag
+    const divider = screen.getByRole("separator", { name: "Resize panes" });
+    fireEvent.pointerDown(divider, { button: 0, clientX: 596, clientY: 200 });
+    expect(canvasRoot).toHaveAttribute("data-layout-interacting", "true");
+
+    rerender(
+      <CockpitCanvas
+        {...props}
+        workspace={{ ...ws2, layout: "focus" }}
+        visiblePanes={[panes[0]]}
+      />
+    );
+
+    expect(canvasRoot).not.toHaveAttribute("data-layout-interacting");
+    fireEvent.pointerMove(window, { clientX: 720, clientY: 200 });
+    fireEvent.pointerUp(window, { clientX: 720, clientY: 200 });
+    expect(onUpdateSplitRatio).not.toHaveBeenCalled();
+  });
+
+  it("clamps floating pane-drag-ghost inside the viewport bounds", () => {
+    const panes = [
+      makePane("p1", "File Explorer", { type: "files" }),
+      makePane("p2", "System & Containers", { type: "system" }),
+    ];
+    renderCanvas({
+      workspace: makeWorkspace(panes),
+      visiblePanes: panes,
+      onDropPane: vi.fn(),
+    });
+
+    const p1Handle = screen.getByRole("button", { name: "Reorder File Explorer" });
+    fireEvent.pointerDown(p1Handle, { button: 0, clientX: 40, clientY: 16 });
+    fireEvent.pointerMove(window, {
+      clientX: window.innerWidth + 100,
+      clientY: window.innerHeight + 100,
+    });
+
+    const dragGhost = screen.getByTestId("pane-drag-ghost");
+    expect(parseFloat(dragGhost.style.left)).toBe(Math.max(8, window.innerWidth - 260));
+    expect(parseFloat(dragGhost.style.top)).toBe(Math.max(8, window.innerHeight - 64));
+
+    fireEvent.pointerUp(window, { clientX: 100, clientY: 100 });
   });
 });

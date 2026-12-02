@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { App } from "./App";
@@ -465,5 +465,165 @@ describe("App dynamic layout wiring", () => {
     await user.click(screen.getByRole("button", { name: /Layout:/i }));
     await user.click(screen.getByRole("menuitem", { name: "Rows" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Disk full");
+  });
+
+  it("cancels a pending debounced divider persist when closing a Pane within 150ms", async () => {
+    vi.useFakeTimers();
+    const p1 = makePane("p1", "Files", { type: "files" });
+    const p2 = makePane("p2", "System", { type: "system" });
+    const initialTree = {
+      type: "split" as const,
+      axis: "col" as const,
+      ratio_bp: 500,
+      first: { type: "leaf" as const, pane_id: "p1" },
+      second: { type: "leaf" as const, pane_id: "p2" },
+    };
+
+    vi.mocked(api.getBootstrapState).mockResolvedValueOnce(
+      makeSnapshot({
+        layout: "split50_50",
+        panes: [p1, p2],
+        layout_tree: initialTree,
+      })
+    );
+    vi.mocked(api.closePane).mockResolvedValueOnce(
+      makeSnapshot({
+        layout: "split50_50",
+        panes: [p1],
+        focused_pane_id: "p1",
+        layout_tree: { type: "leaf", pane_id: "p1" },
+      })
+    );
+
+    render(<App />);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const divider = screen.getByRole("separator", { name: "Resize panes" });
+    // Start a debounced divider resize (schedules 150ms persist timer)
+    fireEvent.pointerDown(divider, { button: 0, clientX: 596, clientY: 200 });
+    fireEvent.pointerMove(window, { clientX: 720, clientY: 200 });
+    expect(api.setWorkspaceLayoutTree).not.toHaveBeenCalled();
+
+    // Close p2 within 150ms before the debounce timer fires
+    const systemPane = screen.getByRole("region", { name: "System" });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+      fireEvent.click(within(systemPane).getByRole("button", { name: "Close System" }));
+      await Promise.resolve();
+    });
+
+    expect(api.closePane).toHaveBeenCalledWith("ws-1", "p2");
+
+    // Advance well past 150ms and release pointer; stale divider persist must never fire
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    fireEvent.pointerUp(window, { clientX: 720, clientY: 200 });
+
+    expect(api.setWorkspaceLayoutTree).not.toHaveBeenCalled();
+    expect(screen.getByRole("region", { name: "Files" })).toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "System" })).not.toBeInTheDocument();
+  });
+
+  it("preserves concurrently opened Panes when two openPane calls overlap before resolving", async () => {
+    const user = userEvent.setup();
+    const p1 = makePane("p1", "Files", { type: "files" });
+    const p2 = makePane("p2", "System", { type: "system" });
+    const p3 = makePane("p3", "Webpage", { type: "webpage", url: "http://localhost:5173" });
+
+    vi.mocked(api.getBootstrapState).mockResolvedValueOnce(
+      makeSnapshot({
+        layout: "split50_50",
+        panes: [p1],
+        layout_tree: { type: "leaf", pane_id: "p1" },
+      })
+    );
+
+    let resolveFirst!: (res: Awaited<ReturnType<typeof api.openPane>>) => void;
+    let resolveSecond!: (res: Awaited<ReturnType<typeof api.openPane>>) => void;
+    vi.mocked(api.openPane)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    render(<App />);
+    const canvas = await screen.findByLabelText("Cockpit canvas");
+    vi.spyOn(canvas, "getBoundingClientRect").mockReturnValue({
+      x: 0,
+      y: 0,
+      left: 0,
+      top: 0,
+      right: 1200,
+      bottom: 800,
+      width: 1200,
+      height: 800,
+      toJSON: () => ({}),
+    });
+
+    // Trigger two openPane actions before either resolves
+    await user.click(screen.getByRole("button", { name: "New Pane" }));
+    await user.click(screen.getByRole("menuitem", { name: "System & Containers" }));
+    await user.click(screen.getByRole("button", { name: "New Pane" }));
+    await user.click(screen.getByRole("menuitem", { name: "Webpage" }));
+
+    expect(api.openPane).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolveFirst({
+        created: true,
+        pane_id: "p2",
+        snapshot: makeSnapshot({
+          layout: "split50_50",
+          panes: [p1, p2],
+          focused_pane_id: "p2",
+        }),
+      });
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      resolveSecond({
+        created: true,
+        pane_id: "p3",
+        snapshot: makeSnapshot({
+          layout: "split50_50",
+          panes: [p1, p2, p3],
+          focused_pane_id: "p3",
+        }),
+      });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(api.setWorkspaceLayoutTree).toHaveBeenCalledTimes(2));
+
+    expect(api.setWorkspaceLayoutTree).toHaveBeenLastCalledWith(
+      "ws-1",
+      "split50_50",
+      {
+        type: "split",
+        axis: "col",
+        ratio_bp: 500,
+        first: { type: "leaf", pane_id: "p1" },
+        second: {
+          type: "split",
+          axis: "row",
+          ratio_bp: 500,
+          first: { type: "leaf", pane_id: "p2" },
+          second: { type: "leaf", pane_id: "p3" },
+        },
+      },
+      ["p1", "p2", "p3"]
+    );
   });
 });

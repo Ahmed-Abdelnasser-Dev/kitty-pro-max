@@ -37,7 +37,6 @@ export interface TopBarProps {
   onApplyLayoutPreset?: (preset: LayoutPresetId) => void;
   onEqualizeLayout?: () => void;
   onToggleFocus?: () => void;
-  onCycleLayout?: () => void;
   onToggleTheme: () => void;
 }
 
@@ -88,7 +87,6 @@ export function TopBar({
   onApplyLayoutPreset,
   onEqualizeLayout,
   onToggleFocus,
-  onCycleLayout,
   onToggleTheme,
 }: TopBarProps) {
   const [openMenu, setOpenMenu] = useState<OpenMenu>(null);
@@ -509,7 +507,6 @@ export function TopBar({
           onApplyLayoutPreset={onApplyLayoutPreset}
           onEqualizeLayout={onEqualizeLayout}
           onToggleFocus={onToggleFocus}
-          onCycleLayout={onCycleLayout}
           containerRef={layoutContainerRef}
           triggerRef={layoutTriggerRef}
         />

@@ -160,6 +160,7 @@ export function App() {
   const [dirtyPanes, setDirtyPanes] = useState<Record<string, boolean>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
+  const snapRef = useRef<BootstrapSnapshot | null>(null);
   const lastSplitLayoutRef = useRef<Record<string, Exclude<LayoutPreset, "focus">>>({});
   const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const persistSeqRef = useRef(0);
@@ -170,6 +171,11 @@ export function App() {
     layoutTree: LayoutNode | null;
     paneOrder: string[] | null;
   } | null>(null);
+
+  const commitSnap = useCallback((next: BootstrapSnapshot | null) => {
+    snapRef.current = next;
+    setSnap(next);
+  }, []);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -186,7 +192,7 @@ export function App() {
   useEffect(() => {
     api
       .getBootstrapState()
-      .then(setSnap)
+      .then(commitSnap)
       .catch((e) => setErrorBanner(String(e)));
     api
       .getTelemetry()
@@ -237,10 +243,18 @@ export function App() {
     );
   }, [activeWs]);
 
-  const applyServerSnapshot = useCallback((next: BootstrapSnapshot) => {
-    persistSeqRef.current += 1;
-    setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
-  }, []);
+  const applyServerSnapshot = useCallback(
+    (next: BootstrapSnapshot) => {
+      persistSeqRef.current += 1;
+      if (persistTimerRef.current !== null) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      pendingPersistRef.current = null;
+      commitSnap(mergeSnapshotPreservingTrees(snapRef.current, next));
+    },
+    [commitSnap]
+  );
 
   const sendLayoutTreePersist = useCallback(
     (
@@ -254,7 +268,7 @@ export function App() {
         .setWorkspaceLayoutTree(workspaceId, layout, layoutTree, paneOrder)
         .then((next) => {
           if (seq === persistSeqRef.current && next && Array.isArray(next.workspaces)) {
-            setSnap((prev) => mergeSnapshotPreservingTrees(prev, next));
+            commitSnap(mergeSnapshotPreservingTrees(snapRef.current, next));
           }
         })
         .catch((e) => {
@@ -263,7 +277,7 @@ export function App() {
           }
         });
     },
-    []
+    [commitSnap]
   );
 
   const flushPendingPersist = useCallback(() => {
@@ -274,6 +288,7 @@ export function App() {
     const pending = pendingPersistRef.current;
     if (!pending) return;
     pendingPersistRef.current = null;
+    if (pending.seq !== persistSeqRef.current) return;
     sendLayoutTreePersist(
       pending.seq,
       pending.workspaceId,
@@ -295,9 +310,9 @@ export function App() {
         lastSplitLayoutRef.current[workspaceId] = layout;
       }
 
-      setSnap((prev) => {
-        if (!prev) return prev;
-        return {
+      const prev = snapRef.current;
+      if (prev) {
+        commitSnap({
           ...prev,
           workspaces: prev.workspaces.map((ws) => {
             if (ws.id !== workspaceId) return ws;
@@ -308,8 +323,8 @@ export function App() {
               panes: paneOrder ? reorderPanesByOrder(ws.panes, paneOrder) : ws.panes,
             };
           }),
-        };
-      });
+        });
+      }
 
       const seq = ++persistSeqRef.current;
       if (persistTimerRef.current !== null) {
@@ -333,55 +348,75 @@ export function App() {
         sendLayoutTreePersist(seq, workspaceId, layout, layoutTree, paneOrder);
       }
     },
-    [flushPendingPersist, sendLayoutTreePersist]
+    [commitSnap, flushPendingPersist, sendLayoutTreePersist]
   );
 
   const handleOpenPane = useCallback(
     async (kind: PaneKind, forceNew = false, title: string | null = null) => {
       if (!activeWs) return;
+      const workspaceId = activeWs.id;
       const viewport = measureCanvasViewport();
-      const prevTree = activeLayoutTree;
-      const wasFocus = activeWs.layout === "focus";
-      const prevSplitLayout = wasFocus
-        ? (lastSplitLayoutRef.current[activeWs.id] ?? "split70_30")
+      const wasFocusAtStart = activeWs.layout === "focus";
+      const prevSplitAtStart = wasFocusAtStart
+        ? (lastSplitLayoutRef.current[workspaceId] ?? "split70_30")
         : activeWs.layout;
 
       try {
-        const res = await api.openPane(activeWs.id, kind, forceNew, title);
+        const res = await api.openPane(workspaceId, kind, forceNew, title);
         if (!res.created) {
           applyServerSnapshot(res.snapshot);
           return;
         }
 
-        const wsAfter = res.snapshot.workspaces.find((w) => w.id === activeWs.id);
-        const baseTree = prevTree ?? wsAfter?.layout_tree ?? null;
-        const nextTree = insertPaneAuto(baseTree, res.pane_id, viewport);
-        const panesAfter = wsAfter?.panes ?? activeWs.panes;
-        const paneOrder = getVisualLeafOrder(nextTree, panesAfter);
-        const nextLayout: LayoutPreset = wasFocus
-          ? prevSplitLayout
+        const currentSnap = snapRef.current;
+        const wsBefore = currentSnap?.workspaces.find((w) => w.id === workspaceId) ?? null;
+        const wsAfter = res.snapshot.workspaces.find((w) => w.id === workspaceId);
+        const panesAfter = wsAfter?.panes ?? wsBefore?.panes ?? [];
+
+        const wsWasFocus = wasFocusAtStart || wsBefore?.layout === "focus";
+        const splitLayout =
+          wsBefore && wsBefore.layout !== "focus"
+            ? wsBefore.layout
+            : prevSplitAtStart;
+        const nextLayout: LayoutPreset = wsWasFocus
+          ? splitLayout
           : wsAfter && wsAfter.layout !== "focus"
             ? wsAfter.layout
-            : prevSplitLayout;
+            : splitLayout;
 
         if (nextLayout !== "focus") {
-          lastSplitLayoutRef.current[activeWs.id] = nextLayout;
+          lastSplitLayoutRef.current[workspaceId] = nextLayout;
         }
 
-        setSnap((prev) => {
-          const merged = mergeSnapshotPreservingTrees(prev, res.snapshot);
-          return {
-            ...merged,
-            workspaces: merged.workspaces.map((ws) => {
-              if (ws.id !== activeWs.id) return ws;
-              return {
-                ...ws,
-                layout: nextLayout,
-                layout_tree: nextTree,
-                panes: reorderPanesByOrder(ws.panes, paneOrder),
-              };
-            }),
-          };
+        // Normalize against all Panes except res.pane_id so concurrent openPane calls never drop a sibling.
+        const existingPaneIds = panesAfter
+          .map((p) => p.id)
+          .filter((id) => id !== res.pane_id);
+        const rawBaseTree = wsBefore?.layout_tree ?? wsAfter?.layout_tree ?? null;
+        const normalizedBaseTree =
+          existingPaneIds.length > 0
+            ? normalizeTree(
+                rawBaseTree,
+                existingPaneIds,
+                nextLayout === "focus" ? splitLayout : nextLayout,
+                viewport
+              )
+            : null;
+        const nextTree = insertPaneAuto(normalizedBaseTree, res.pane_id, viewport);
+        const paneOrder = getVisualLeafOrder(nextTree, panesAfter);
+
+        const merged = mergeSnapshotPreservingTrees(currentSnap, res.snapshot);
+        commitSnap({
+          ...merged,
+          workspaces: merged.workspaces.map((ws) => {
+            if (ws.id !== workspaceId) return ws;
+            return {
+              ...ws,
+              layout: nextLayout,
+              layout_tree: nextTree,
+              panes: reorderPanesByOrder(ws.panes, paneOrder),
+            };
+          }),
         });
 
         if (persistTimerRef.current !== null) {
@@ -390,12 +425,12 @@ export function App() {
         }
         pendingPersistRef.current = null;
         const seq = ++persistSeqRef.current;
-        sendLayoutTreePersist(seq, activeWs.id, nextLayout, nextTree, paneOrder);
+        sendLayoutTreePersist(seq, workspaceId, nextLayout, nextTree, paneOrder);
       } catch (e) {
         setErrorBanner(String(e));
       }
     },
-    [activeWs, activeLayoutTree, applyServerSnapshot, sendLayoutTreePersist]
+    [activeWs, applyServerSnapshot, commitSnap, sendLayoutTreePersist]
   );
 
   const handleSwitchWorkspace = useCallback(

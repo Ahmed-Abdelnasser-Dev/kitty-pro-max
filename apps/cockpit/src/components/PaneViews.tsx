@@ -643,7 +643,7 @@ function normalizeWebUrl(raw: string): string | null {
 
 /** Native webviews draw above all HTML, so hide them while these are open or layout is interacting. */
 const LAYOUT_INTERACTING_SELECTOR = '[data-layout-interacting="true"]';
-const COVERING_OVERLAY_SELECTOR = `[aria-modal="true"], [role="menu"], ${LAYOUT_INTERACTING_SELECTOR}`;
+const COVERING_OVERLAY_SELECTOR = '[aria-modal="true"], [role="menu"]';
 
 export function WebpageView({
   paneId,

@@ -3,6 +3,7 @@ import type { DesktopPane, LayoutNode } from "../types";
 import { buildPresetTree } from "./presets";
 import {
   ROOT_SPLIT_PATH,
+  buildProportionalChain,
   equalizeTree,
   getVisualLeafOrder,
   insertPaneAuto,
@@ -582,5 +583,11 @@ describe("equalizeTree, updateSplitRatio, and getVisualLeafOrder", () => {
       },
     };
     expect(getVisualLeafOrder(tree, panes)).toEqual(["p3", "p1", "p2", "p4"]);
+  });
+
+  it("throws when buildProportionalChain receives an empty node list", () => {
+    expect(() => buildProportionalChain("col", [])).toThrow(
+      "buildProportionalChain requires at least one node"
+    );
   });
 });

@@ -462,6 +462,16 @@ export function CockpitCanvas({
   };
 
   const isFocusMode = visiblePanes.length === 1 && workspace?.layout === "focus";
+
+  useEffect(() => {
+    activeDividerRef.current = null;
+    dragRef.current = null;
+    setActiveDividerPath(null);
+    setDraggingPaneId(null);
+    setDragPointer(null);
+    setDropPreview(null);
+  }, [workspace?.id, isFocusMode]);
+
   const singleDivider = solved.dividers.length === 1;
 
   return (
@@ -542,7 +552,7 @@ export function CockpitCanvas({
         >
           <div
             data-testid="cockpit-stage"
-            className={solved.compact ? "flex min-h-full w-full flex-col gap-2" : "relative"}
+            className={solved.compact ? "relative flex min-h-full w-full flex-col gap-2" : "relative"}
             style={
               solved.compact
                 ? undefined
@@ -712,8 +722,8 @@ export function CockpitCanvas({
           data-testid="pane-drag-ghost"
           className="drag-ghost-enter pointer-events-none fixed z-50 flex max-w-[260px] flex-col gap-0.5 rounded-[8px] px-3 py-2 shadow-xl"
           style={{
-            left: dragPointer.x + 14,
-            top: dragPointer.y + 14,
+            left: Math.max(8, Math.min(dragPointer.x + 14, Math.max(8, window.innerWidth - 260))),
+            top: Math.max(8, Math.min(dragPointer.y + 14, Math.max(8, window.innerHeight - 64))),
             background: "var(--color-bg-surface)",
             border: "1px solid var(--color-accent)",
             color: "var(--color-text-primary)",
