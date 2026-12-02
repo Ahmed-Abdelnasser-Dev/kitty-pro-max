@@ -3,6 +3,16 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
 export type AgentKind = "claude" | "gemini" | "codex";
 export type LayoutPreset = "split70_30" | "split50_50" | "focus";
+export type SplitAxis = "row" | "col";
+export type LayoutNode =
+  | { type: "leaf"; pane_id: string }
+  | {
+      type: "split";
+      axis: SplitAxis;
+      ratio_bp: number;
+      first: LayoutNode;
+      second: LayoutNode;
+    };
 
 export type PaneKind =
   | { type: "terminal"; shell_id: string | null }
@@ -27,6 +37,7 @@ export interface DesktopWorkspace {
   root_dir: string;
   git_branch: string | null;
   layout: LayoutPreset;
+  layout_tree?: LayoutNode | null;
   focused_pane_id: string | null;
   panes: DesktopPane[];
 }
@@ -153,6 +164,18 @@ export const api = {
     invoke<BootstrapSnapshot>("remove_workspace", { workspaceId }),
   setWorkspaceLayout: (workspaceId: string, layout: LayoutPreset) =>
     invoke<BootstrapSnapshot>("set_workspace_layout", { workspaceId, layout }),
+  setWorkspaceLayoutTree: (
+    workspaceId: string,
+    layout: LayoutPreset,
+    layoutTree: LayoutNode | null,
+    paneOrder: string[] | null = null
+  ) =>
+    invoke<BootstrapSnapshot>("set_workspace_layout_tree", {
+      workspaceId,
+      layout,
+      layoutTree,
+      paneOrder,
+    }),
   openPane: (
     workspaceId: string,
     kind: PaneKind,
