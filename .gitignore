@@ -26,3 +26,6 @@ build/
 
 # Windows packaging output
 dist-windows/
+
+# Git worktrees
+.worktrees/
