@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
-use tony_core::{LayoutPreset, Pane, PaneRole, Workspace};
+use tony_core::{LayoutNode, LayoutPreset, Pane, PaneRole, Workspace};
 use serde::{Deserialize, Serialize};
 
 /// Resolves the default `workspaces.toml` path under XDG config (`~/.config/tony-the-cat/workspaces.toml`).
@@ -43,6 +43,8 @@ struct PersistedWorkspace {
     root_dir: PathBuf,
     #[serde(default = "default_layout_preset")]
     layout: LayoutPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    layout_tree: Option<LayoutNode>,
     #[serde(default)]
     panes: Vec<PersistedPane>,
 }
@@ -67,6 +69,7 @@ impl From<&Workspace> for PersistedWorkspace {
             name: ws.name.clone(),
             root_dir: ws.root_dir.clone(),
             layout: ws.layout,
+            layout_tree: ws.layout_tree.clone().map(LayoutNode::normalized),
             panes: ws.panes.iter().map(PersistedPane::from).collect(),
         }
     }
@@ -80,6 +83,7 @@ impl From<PersistedWorkspace> for Workspace {
             root_dir: ws.root_dir,
             kitty_tab_id: None,
             layout: ws.layout,
+            layout_tree: ws.layout_tree.map(LayoutNode::normalized),
             panes: ws.panes.into_iter().map(Pane::from).collect(),
         }
     }

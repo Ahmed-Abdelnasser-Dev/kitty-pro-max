@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import {
   api,
@@ -6,10 +6,25 @@ import {
   type BootstrapSnapshot,
   type DesktopPane,
   type DesktopWorkspace,
+  type LayoutNode,
   type LayoutPreset,
   type PaneKind,
   type TelemetrySnapshot,
 } from "./types";
+import {
+  buildPresetTree,
+  defaultSplitRatioAtPath,
+  equalizeTree,
+  getVisualLeafOrder,
+  insertPaneAuto,
+  movePaneToTarget,
+  normalizeTree,
+  reorderPanesByOrder,
+  updateSplitRatio,
+  type DropTarget,
+  type LayoutPresetId,
+  type ViewportSize,
+} from "./layout";
 import { AGENT_BRAND } from "./components/BrandIcons";
 import {
   AppsModal,
@@ -28,6 +43,53 @@ import { WindowBar } from "./components/WindowBar";
 import { WindowResizeHandles } from "./components/WindowResizeHandles";
 import { appWindow } from "./lib/window";
 
+const DEFAULT_VIEWPORT: ViewportSize = { width: 1200, height: 800 };
+
+function resolveNonFocusLayout(
+  workspace: DesktopWorkspace,
+  lastSplitByWorkspace: Record<string, Exclude<LayoutPreset, "focus">>
+): Exclude<LayoutPreset, "focus"> {
+  return workspace.layout === "focus"
+    ? (lastSplitByWorkspace[workspace.id] ?? "split70_30")
+    : workspace.layout;
+}
+
+function measureCanvasViewport(): ViewportSize {
+  if (typeof document === "undefined") return DEFAULT_VIEWPORT;
+  const el = document.querySelector<HTMLElement>('[aria-label="Cockpit canvas"]');
+  if (!el) return DEFAULT_VIEWPORT;
+  const rect = el.getBoundingClientRect();
+  const width = Math.round(rect.width);
+  const height = Math.round(rect.height);
+  return width > 0 && height > 0 ? { width, height } : DEFAULT_VIEWPORT;
+}
+
+function mergeSnapshotPreservingTrees(
+  prevSnap: BootstrapSnapshot | null,
+  nextSnap: BootstrapSnapshot
+): BootstrapSnapshot {
+  if (!prevSnap) return nextSnap;
+  const prevById = new Map(prevSnap.workspaces.map((ws) => [ws.id, ws]));
+  return {
+    ...nextSnap,
+    workspaces: nextSnap.workspaces.map((ws) => {
+      if (ws.layout_tree !== undefined) return ws;
+      const prevTree = prevById.get(ws.id)?.layout_tree;
+      if (!prevTree) return ws;
+      const fallbackLayout = ws.layout === "focus" ? "split70_30" : ws.layout;
+      return {
+        ...ws,
+        layout_tree: normalizeTree(
+          prevTree,
+          ws.panes.map((p) => p.id),
+          fallbackLayout,
+          DEFAULT_VIEWPORT
+        ),
+      };
+    }),
+  };
+}
+
 export function App() {
   const [snap, setSnap] = useState<BootstrapSnapshot | null>(null);
   const [telemetry, setTelemetry] = useState<TelemetrySnapshot | null>(null);
@@ -35,7 +97,6 @@ export function App() {
     localStorage.getItem("cockpit-theme") === "light" ? "light" : "dark"
   );
   const [sidebarOpen, setSidebarOpen] = useState(true);
-  const [splitRatio, setSplitRatio] = useState(70);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [newWsOpen, setNewWsOpen] = useState(false);
   const [appsOpen, setAppsOpen] = useState(false);
@@ -71,6 +132,23 @@ export function App() {
     };
   }, []);
 
+  const snapRef = useRef<BootstrapSnapshot | null>(null);
+  const lastSplitLayoutRef = useRef<Record<string, Exclude<LayoutPreset, "focus">>>({});
+  const persistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const persistSeqRef = useRef(0);
+  const pendingPersistRef = useRef<{
+    seq: number;
+    workspaceId: string;
+    layout: LayoutPreset;
+    layoutTree: LayoutNode | null;
+    paneOrder: string[] | null;
+  } | null>(null);
+
+  const commitSnap = useCallback((next: BootstrapSnapshot | null) => {
+    snapRef.current = next;
+    setSnap(next);
+  }, []);
+
   useEffect(() => {
     const html = document.documentElement;
     if (theme === "light") {
@@ -86,7 +164,7 @@ export function App() {
   useEffect(() => {
     api
       .getBootstrapState()
-      .then(setSnap)
+      .then(commitSnap)
       .catch((e) => setErrorBanner(String(e)));
     api
       .getTelemetry()
@@ -99,7 +177,13 @@ export function App() {
     }).then((fn) => {
       unlistenTel = fn;
     });
-    return () => unlistenTel?.();
+    return () => {
+      unlistenTel?.();
+      if (persistTimerRef.current !== null) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+    };
   }, []);
 
   const activeWs = useMemo(() => {
@@ -112,40 +196,233 @@ export function App() {
   }, [snap]);
 
   useEffect(() => {
-    if (!activeWs) return;
-    if (activeWs.layout === "split70_30") setSplitRatio(70);
-    else if (activeWs.layout === "split50_50") setSplitRatio(50);
-  }, [activeWs?.id, activeWs?.layout]);
+    if (activeWs && activeWs.layout !== "focus") {
+      lastSplitLayoutRef.current[activeWs.id] = activeWs.layout;
+    }
+  }, [activeWs]);
+
+  const activeLayoutTree = useMemo(() => {
+    if (!activeWs || activeWs.panes.length === 0) return null;
+    const fallbackLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
+    return normalizeTree(
+      activeWs.layout_tree,
+      activeWs.panes.map((p) => p.id),
+      fallbackLayout,
+      measureCanvasViewport()
+    );
+  }, [activeWs]);
+
+  const applyServerSnapshot = useCallback(
+    (next: BootstrapSnapshot) => {
+      persistSeqRef.current += 1;
+      if (persistTimerRef.current !== null) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+      pendingPersistRef.current = null;
+      commitSnap(mergeSnapshotPreservingTrees(snapRef.current, next));
+    },
+    [commitSnap]
+  );
+
+  const sendLayoutTreePersist = useCallback(
+    (
+      seq: number,
+      workspaceId: string,
+      layout: LayoutPreset,
+      layoutTree: LayoutNode | null,
+      paneOrder: string[] | null
+    ) => {
+      void api
+        .setWorkspaceLayoutTree(workspaceId, layout, layoutTree, paneOrder)
+        .then((next) => {
+          if (seq === persistSeqRef.current && next && Array.isArray(next.workspaces)) {
+            commitSnap(mergeSnapshotPreservingTrees(snapRef.current, next));
+          }
+        })
+        .catch((e) => {
+          setErrorBanner(String(e));
+        });
+    },
+    [commitSnap]
+  );
+
+  const flushPendingPersist = useCallback(() => {
+    if (persistTimerRef.current !== null) {
+      clearTimeout(persistTimerRef.current);
+      persistTimerRef.current = null;
+    }
+    const pending = pendingPersistRef.current;
+    if (!pending) return;
+    pendingPersistRef.current = null;
+    if (pending.seq !== persistSeqRef.current) return;
+    sendLayoutTreePersist(
+      pending.seq,
+      pending.workspaceId,
+      pending.layout,
+      pending.layoutTree,
+      pending.paneOrder
+    );
+  }, [sendLayoutTreePersist]);
+
+  const commitWorkspaceLayoutState = useCallback(
+    (
+      workspaceId: string,
+      layout: LayoutPreset,
+      layoutTree: LayoutNode | null,
+      options: { debounce?: boolean; paneOrder?: string[] | null } = {}
+    ) => {
+      const paneOrder = options.paneOrder ?? null;
+      if (layout !== "focus") {
+        lastSplitLayoutRef.current[workspaceId] = layout;
+      }
+
+      const prev = snapRef.current;
+      if (prev) {
+        commitSnap({
+          ...prev,
+          workspaces: prev.workspaces.map((ws) => {
+            if (ws.id !== workspaceId) return ws;
+            return {
+              ...ws,
+              layout,
+              layout_tree: layoutTree,
+              panes: paneOrder ? reorderPanesByOrder(ws.panes, paneOrder) : ws.panes,
+            };
+          }),
+        });
+      }
+
+      const seq = ++persistSeqRef.current;
+      if (persistTimerRef.current !== null) {
+        clearTimeout(persistTimerRef.current);
+        persistTimerRef.current = null;
+      }
+
+      if (options.debounce) {
+        pendingPersistRef.current = {
+          seq,
+          workspaceId,
+          layout,
+          layoutTree,
+          paneOrder,
+        };
+        persistTimerRef.current = setTimeout(() => {
+          flushPendingPersist();
+        }, 150);
+      } else {
+        pendingPersistRef.current = null;
+        sendLayoutTreePersist(seq, workspaceId, layout, layoutTree, paneOrder);
+      }
+    },
+    [commitSnap, flushPendingPersist, sendLayoutTreePersist]
+  );
 
   const handleOpenPane = useCallback(
     async (kind: PaneKind, forceNew = false, title: string | null = null) => {
       if (!activeWs) return;
+      const workspaceId = activeWs.id;
+      const viewport = measureCanvasViewport();
+      const wasFocusAtStart = activeWs.layout === "focus";
+      const prevSplitAtStart = wasFocusAtStart
+        ? (lastSplitLayoutRef.current[workspaceId] ?? "split70_30")
+        : activeWs.layout;
+
       try {
-        const res = await api.openPane(activeWs.id, kind, forceNew, title);
-        setSnap(res.snapshot);
+        const res = await api.openPane(workspaceId, kind, forceNew, title);
+        if (!res.created) {
+          applyServerSnapshot(res.snapshot);
+          return;
+        }
+
+        const currentSnap = snapRef.current;
+        const wsBefore = currentSnap?.workspaces.find((w) => w.id === workspaceId) ?? null;
+        const wsAfter = res.snapshot.workspaces.find((w) => w.id === workspaceId);
+        const panesAfter = wsAfter?.panes ?? wsBefore?.panes ?? [];
+
+        const wsWasFocus = wasFocusAtStart || wsBefore?.layout === "focus";
+        const splitLayout =
+          wsBefore && wsBefore.layout !== "focus"
+            ? wsBefore.layout
+            : prevSplitAtStart;
+        const nextLayout: LayoutPreset = wsWasFocus
+          ? splitLayout
+          : wsAfter && wsAfter.layout !== "focus"
+            ? wsAfter.layout
+            : splitLayout;
+
+        if (nextLayout !== "focus") {
+          lastSplitLayoutRef.current[workspaceId] = nextLayout;
+        }
+
+        // Normalize against all Panes except res.pane_id so concurrent openPane calls never drop a sibling.
+        const existingPaneIds = panesAfter
+          .map((p) => p.id)
+          .filter((id) => id !== res.pane_id);
+        const rawBaseTree = wsBefore?.layout_tree ?? wsAfter?.layout_tree ?? null;
+        const normalizedBaseTree =
+          existingPaneIds.length > 0
+            ? normalizeTree(
+                rawBaseTree,
+                existingPaneIds,
+                nextLayout === "focus" ? splitLayout : nextLayout,
+                viewport
+              )
+            : null;
+        const nextTree = insertPaneAuto(normalizedBaseTree, res.pane_id, viewport);
+        const paneOrder = getVisualLeafOrder(nextTree, panesAfter);
+
+        const merged = mergeSnapshotPreservingTrees(currentSnap, res.snapshot);
+        commitSnap({
+          ...merged,
+          workspaces: merged.workspaces.map((ws) => {
+            if (ws.id !== workspaceId) return ws;
+            return {
+              ...ws,
+              layout: nextLayout,
+              layout_tree: nextTree,
+              panes: reorderPanesByOrder(ws.panes, paneOrder),
+            };
+          }),
+        });
+
+        if (persistTimerRef.current !== null) {
+          clearTimeout(persistTimerRef.current);
+          persistTimerRef.current = null;
+        }
+        pendingPersistRef.current = null;
+        const seq = ++persistSeqRef.current;
+        sendLayoutTreePersist(seq, workspaceId, nextLayout, nextTree, paneOrder);
       } catch (e) {
         setErrorBanner(String(e));
       }
     },
-    [activeWs]
+    [activeWs, applyServerSnapshot, commitSnap, sendLayoutTreePersist]
   );
 
-  const handleSwitchWorkspace = useCallback(async (workspaceId: string) => {
-    setPendingWorkspaceId(workspaceId);
-    try {
-      const next = await api.switchWorkspace(workspaceId);
-      setSnap(next);
-    } catch (e) {
-      setErrorBanner(String(e));
-    } finally {
-      setPendingWorkspaceId(null);
-    }
-  }, []);
+  const handleSwitchWorkspace = useCallback(
+    async (workspaceId: string) => {
+      flushPendingPersist();
+      setPendingWorkspaceId(workspaceId);
+      try {
+        const next = await api.switchWorkspace(workspaceId);
+        applyServerSnapshot(next);
+      } catch (e) {
+        setErrorBanner(String(e));
+      } finally {
+        setPendingWorkspaceId(null);
+      }
+    },
+    [applyServerSnapshot, flushPendingPersist]
+  );
 
-  const handleRenameWorkspace = useCallback(async (workspaceId: string, newName: string) => {
-    const next = await api.renameWorkspace(workspaceId, newName);
-    setSnap(next);
-  }, []);
+  const handleRenameWorkspace = useCallback(
+    async (workspaceId: string, newName: string) => {
+      const next = await api.renameWorkspace(workspaceId, newName);
+      applyServerSnapshot(next);
+    },
+    [applyServerSnapshot]
+  );
 
   const handleRequestRemoveWorkspace = useCallback(async (workspace: DesktopWorkspace) => {
     const ptyPanes = workspace.panes.filter(
@@ -158,14 +435,17 @@ export function App() {
     setRemoveCandidate({ workspace, activeProcessCount });
   }, []);
 
-  const handleFocusPane = useCallback(async (workspaceId: string, paneId: string) => {
-    try {
-      const next = await api.focusPane(workspaceId, paneId);
-      setSnap(next);
-    } catch (e) {
-      setErrorBanner(String(e));
-    }
-  }, []);
+  const handleFocusPane = useCallback(
+    async (workspaceId: string, paneId: string) => {
+      try {
+        const next = await api.focusPane(workspaceId, paneId);
+        applyServerSnapshot(next);
+      } catch (e) {
+        setErrorBanner(String(e));
+      }
+    },
+    [applyServerSnapshot]
+  );
 
   const handleDirtyChange = useCallback((paneId: string, dirty: boolean) => {
     setDirtyPanes((prev) => {
@@ -190,25 +470,90 @@ export function App() {
       }
       try {
         const next = await api.closePane(activeWs.id, pane.id);
-        setSnap(next);
+        applyServerSnapshot(next);
       } catch (e) {
         setErrorBanner(String(e));
       }
     },
-    [activeWs, dirtyPanes]
+    [activeWs, dirtyPanes, applyServerSnapshot]
   );
 
-  const handleCycleLayout = useCallback(async () => {
+  const handleApplyLayoutPreset = useCallback(
+    (preset: LayoutPresetId) => {
+      if (!activeWs) return;
+      const orderedIds = getVisualLeafOrder(activeLayoutTree, activeWs.panes);
+      const nextTree = buildPresetTree(preset, orderedIds, measureCanvasViewport());
+      const nextLayout: LayoutPreset = preset === "split70_30" ? "split70_30" : "split50_50";
+      const paneOrder = getVisualLeafOrder(nextTree, activeWs.panes);
+      commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree, { paneOrder });
+    },
+    [activeWs, activeLayoutTree, commitWorkspaceLayoutState]
+  );
+
+  const handleEqualizeLayout = useCallback(() => {
     if (!activeWs) return;
-    const order: LayoutPreset[] = ["split70_30", "split50_50", "focus"];
-    const nextLayout = order[(order.indexOf(activeWs.layout) + 1) % order.length];
-    try {
-      const next = await api.setWorkspaceLayout(activeWs.id, nextLayout);
-      setSnap(next);
-    } catch (e) {
-      setErrorBanner(String(e));
+    const nextTree = activeLayoutTree ? equalizeTree(activeLayoutTree) : null;
+    const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
+    const paneOrder = getVisualLeafOrder(nextTree, activeWs.panes);
+    commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree, { paneOrder });
+  }, [activeWs, activeLayoutTree, commitWorkspaceLayoutState]);
+
+  const handleToggleFocus = useCallback(() => {
+    if (!activeWs) return;
+    if (activeWs.layout === "focus") {
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
+      commitWorkspaceLayoutState(activeWs.id, nextLayout, activeLayoutTree);
+    } else {
+      lastSplitLayoutRef.current[activeWs.id] = activeWs.layout;
+      commitWorkspaceLayoutState(activeWs.id, "focus", activeLayoutTree);
     }
-  }, [activeWs]);
+  }, [activeWs, activeLayoutTree, commitWorkspaceLayoutState]);
+
+  const handleUpdateSplitRatio = useCallback(
+    (splitPath: string, ratioBp: number) => {
+      if (!activeWs || !activeLayoutTree) return;
+      const nextTree = updateSplitRatio(activeLayoutTree, splitPath, ratioBp);
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
+      commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree, { debounce: true });
+    },
+    [activeWs, activeLayoutTree, commitWorkspaceLayoutState]
+  );
+
+  const handleResetSplitRatio = useCallback(
+    (splitPath: string) => {
+      if (!activeWs || !activeLayoutTree) return;
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
+      const defaultRatio = defaultSplitRatioAtPath(activeLayoutTree, splitPath, nextLayout);
+      const nextTree = updateSplitRatio(activeLayoutTree, splitPath, defaultRatio);
+      commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree);
+    },
+    [activeWs, activeLayoutTree, commitWorkspaceLayoutState]
+  );
+
+  const handleDropPane = useCallback(
+    (sourcePaneId: string, target: DropTarget) => {
+      if (!activeWs || !activeLayoutTree) return;
+      const nextTree = movePaneToTarget(
+        activeLayoutTree,
+        sourcePaneId,
+        target,
+        activeWs.panes.length
+      );
+      const paneOrder = getVisualLeafOrder(nextTree, activeWs.panes);
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
+      commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree, { paneOrder });
+    },
+    [activeWs, activeLayoutTree, commitWorkspaceLayoutState]
+  );
+
+  const handleLayoutInteractingChange = useCallback(
+    (interacting: boolean) => {
+      if (!interacting) {
+        flushPendingPersist();
+      }
+    },
+    [flushPendingPersist]
+  );
 
   // Global keyboard shortcuts
   useEffect(() => {
@@ -232,18 +577,12 @@ export function App() {
         void handleOpenPane({ type: "system" }, false);
       } else if (e.ctrlKey && e.altKey && e.key.toLowerCase() === "f") {
         e.preventDefault();
-        if (activeWs) {
-          const target = activeWs.layout === "focus" ? "split70_30" : "focus";
-          void api
-            .setWorkspaceLayout(activeWs.id, target)
-            .then(setSnap)
-            .catch((err) => setErrorBanner(String(err)));
-        }
+        handleToggleFocus();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeWs, snap, handleOpenPane, handleSwitchWorkspace]);
+  }, [activeWs, snap, handleOpenPane, handleSwitchWorkspace, handleToggleFocus]);
 
   const paletteActions = useMemo<PaletteAction[]>(() => {
     if (!snap) return [];
@@ -293,6 +632,43 @@ export function App() {
           run: () => void handleOpenPane({ type: "system" }, false),
         }
       );
+
+      const layoutPresets: ReadonlyArray<{ id: LayoutPresetId; label: string }> = [
+        { id: "auto", label: "Auto Balance" },
+        { id: "one_plus_two", label: "1+2 Split" },
+        { id: "two_plus_one", label: "2+1 (Wide Bottom)" },
+        { id: "grid_2x2", label: "2x2 Grid" },
+        { id: "columns", label: "Columns" },
+        { id: "rows", label: "Rows" },
+        { id: "split70_30", label: "70/30 Split" },
+        { id: "split50_50", label: "50/50 Split" },
+      ];
+      for (const preset of layoutPresets) {
+        list.push({
+          id: `layout-${preset.id}`,
+          group: "Layout",
+          label: preset.label,
+          icon: "settings",
+          run: () => handleApplyLayoutPreset(preset.id),
+        });
+      }
+      list.push(
+        {
+          id: "layout-equalize",
+          group: "Layout",
+          label: "Equalize Sizes",
+          icon: "settings",
+          run: () => handleEqualizeLayout(),
+        },
+        {
+          id: "layout-focus",
+          group: "Layout",
+          label: "Toggle Focus",
+          hint: "Ctrl+Alt+F",
+          icon: "settings",
+          run: () => handleToggleFocus(),
+        }
+      );
     }
     list.push(
       {
@@ -319,7 +695,17 @@ export function App() {
       }
     );
     return list;
-  }, [snap, activeWs, sidebarOpen, theme, handleOpenPane, handleSwitchWorkspace]);
+  }, [
+    snap,
+    activeWs,
+    sidebarOpen,
+    theme,
+    handleOpenPane,
+    handleSwitchWorkspace,
+    handleApplyLayoutPreset,
+    handleEqualizeLayout,
+    handleToggleFocus,
+  ]);
 
   const visiblePanes = useMemo(() => {
     if (!activeWs) return [];
@@ -376,7 +762,9 @@ export function App() {
         onNewWorkspace={() => setNewWsOpen(true)}
         onOpenPalette={() => setPaletteOpen(true)}
         onOpenPane={(kind, forceNew, title = null) => void handleOpenPane(kind, forceNew, title)}
-        onCycleLayout={() => void handleCycleLayout()}
+        onApplyLayoutPreset={handleApplyLayoutPreset}
+        onEqualizeLayout={handleEqualizeLayout}
+        onToggleFocus={handleToggleFocus}
         onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
       />
 
@@ -402,8 +790,11 @@ export function App() {
         <CockpitCanvas
           workspace={activeWs}
           visiblePanes={visiblePanes}
-          splitRatio={splitRatio}
-          onSplitRatioChange={setSplitRatio}
+          layoutTree={activeLayoutTree}
+          onUpdateSplitRatio={handleUpdateSplitRatio}
+          onResetSplitRatio={handleResetSplitRatio}
+          onDropPane={handleDropPane}
+          onLayoutInteractingChange={handleLayoutInteractingChange}
           theme={theme}
           telemetry={telemetry}
           onTelemetryUpdate={setTelemetry}
@@ -414,14 +805,7 @@ export function App() {
             void handleOpenPane({ type: "terminal", shell_id: null }, true)
           }
           onFocusPane={(paneId) => activeWs && void handleFocusPane(activeWs.id, paneId)}
-          onToggleFocus={() => {
-            if (!activeWs) return;
-            const target = activeWs.layout === "focus" ? "split70_30" : "focus";
-            void api
-              .setWorkspaceLayout(activeWs.id, target)
-              .then(setSnap)
-              .catch((e) => setErrorBanner(String(e)));
-          }}
+          onToggleFocus={handleToggleFocus}
           onClosePane={(pane) => void handleRequestClosePane(pane)}
           onOpenFile={(path) =>
             void handleOpenPane({ type: "editor", file_path: path }, true)
@@ -430,15 +814,8 @@ export function App() {
             if (!activeWs) return;
             void api
               .updatePaneUrl(activeWs.id, paneId, url)
-              .then(setSnap)
+              .then(applyServerSnapshot)
               .catch(() => {});
-          }}
-          onSwapPanes={(sourcePaneId, targetPaneId) => {
-            if (!activeWs) return;
-            void api
-              .swapPanes(activeWs.id, sourcePaneId, targetPaneId)
-              .then(setSnap)
-              .catch((e) => setErrorBanner(String(e)));
           }}
           onDirtyChange={handleDirtyChange}
         />
@@ -464,7 +841,7 @@ export function App() {
         onBrowseFolder={() => api.pickWorkspaceFolder()}
         onCreate={async (rootDir, name) => {
           const next = await api.createWorkspace(rootDir, name);
-          setSnap(next);
+          applyServerSnapshot(next);
         }}
       />
 
@@ -489,7 +866,7 @@ export function App() {
           if (activeWs && closeCandidate) {
             void api
               .closePane(activeWs.id, closeCandidate.pane.id)
-              .then(setSnap)
+              .then(applyServerSnapshot)
               .catch((e) => setErrorBanner(String(e)));
           }
           setCloseCandidate(null);
@@ -505,7 +882,7 @@ export function App() {
           if (removeCandidate) {
             void api
               .removeWorkspace(removeCandidate.workspace.id)
-              .then(setSnap)
+              .then(applyServerSnapshot)
               .catch((e) => setErrorBanner(String(e)));
           }
           setRemoveCandidate(null);

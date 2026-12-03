@@ -57,6 +57,50 @@ impl LayoutPreset {
     }
 }
 
+/// Split axis for a binary **Pane** layout tree node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitAxis {
+    Row,
+    Col,
+}
+
+/// Recursive binary split tree representing **Pane** placement inside a **Workspace**.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum LayoutNode {
+    Leaf {
+        pane_id: String,
+    },
+    Split {
+        axis: SplitAxis,
+        ratio_bp: u16,
+        first: Box<LayoutNode>,
+        second: Box<LayoutNode>,
+    },
+}
+
+impl LayoutNode {
+    /// Clamps split ratios into `[100, 900]` basis points recursively.
+    #[must_use]
+    pub fn normalized(self) -> Self {
+        match self {
+            Self::Leaf { pane_id } => Self::Leaf { pane_id },
+            Self::Split {
+                axis,
+                ratio_bp,
+                first,
+                second,
+            } => Self::Split {
+                axis,
+                ratio_bp: ratio_bp.clamp(100, 900),
+                first: Box::new(first.normalized()),
+                second: Box::new(second.normalized()),
+            },
+        }
+    }
+}
+
 /// Persistent or managed **Workspace** domain entity.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
@@ -65,6 +109,8 @@ pub struct Workspace {
     pub root_dir: PathBuf,
     pub kitty_tab_id: Option<u64>,
     pub layout: LayoutPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_tree: Option<LayoutNode>,
     pub panes: Vec<Pane>,
 }
 

@@ -44,9 +44,13 @@ vi.mock("@xterm/xterm", () => {
   return { Terminal: MockTerminal };
 });
 
+const fitSpy = vi.fn();
+
 vi.mock("@xterm/addon-fit", () => ({
   FitAddon: class {
-    fit() {}
+    fit() {
+      fitSpy();
+    }
   },
 }));
 
@@ -202,5 +206,81 @@ describe("TerminalPane startup and remount behavior", () => {
 
     const p1Calls = vi.mocked(api.ensurePtyStarted).mock.calls.filter((c) => c[0] === "pane-1");
     expect(p1Calls).toHaveLength(1);
+  });
+
+  it("coalesces ResizeObserver fit() on rAF and debounces trailing ptyResize calls (~80ms)", async () => {
+    vi.useFakeTimers();
+    const rafCallbacks: FrameRequestCallback[] = [];
+    let nextRafId = 1;
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return nextRafId++;
+    });
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation(() => {});
+
+    const originalRO = globalThis.ResizeObserver;
+    let resizeCb: ResizeObserverCallback | null = null;
+    class MockResizeObserver {
+      constructor(cb: ResizeObserverCallback) {
+        resizeCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+      unobserve() {}
+    }
+    globalThis.ResizeObserver = MockResizeObserver as unknown as typeof ResizeObserver;
+    const triggerResize = () => {
+      (resizeCb as ResizeObserverCallback | null)?.([] as ResizeObserverEntry[], {} as ResizeObserver);
+    };
+
+    try {
+      vi.mocked(api.ensurePtyStarted).mockResolvedValueOnce({
+        started: true,
+        backlog_b64: "",
+      });
+
+      const { unmount } = render(<TerminalPane paneId="pane-resize" focused={true} theme="dark" />);
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.resolve();
+      }
+      expect(api.ensurePtyStarted).toHaveBeenCalledWith("pane-resize", 80, 24);
+
+      fitSpy.mockClear();
+      vi.mocked(api.ptyResize).mockClear();
+
+      // Burst of 4 synchronous ResizeObserver callbacks coalesces into 1 rAF fit()
+      triggerResize();
+      triggerResize();
+      triggerResize();
+      triggerResize();
+
+      expect(fitSpy).not.toHaveBeenCalled();
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+
+      const cb = rafCallbacks.shift();
+      cb?.(16);
+      expect(fitSpy).toHaveBeenCalledTimes(1);
+      // Trailing debounce: ptyResize has not fired yet before 80ms
+      expect(api.ptyResize).not.toHaveBeenCalled();
+
+      vi.advanceTimersByTime(79);
+      expect(api.ptyResize).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(api.ptyResize).toHaveBeenCalledTimes(1);
+      expect(api.ptyResize).toHaveBeenCalledWith("pane-resize", 80, 24);
+
+      // Schedule another resize and unmount before rAF/timer fires -> must cancel cleanly
+      vi.mocked(api.ptyResize).mockClear();
+      triggerResize();
+      unmount();
+      expect(cancelRafSpy).toHaveBeenCalled();
+      vi.advanceTimersByTime(200);
+      expect(api.ptyResize).not.toHaveBeenCalled();
+    } finally {
+      globalThis.ResizeObserver = originalRO;
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

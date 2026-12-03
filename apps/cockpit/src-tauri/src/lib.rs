@@ -15,7 +15,7 @@ use cockpit::{
     BootstrapSnapshot, CockpitManager, DirEntryItem, PaneKind, list_directory, system_tool_resolver,
 };
 use tony_core::process::background_command;
-use tony_core::{HostAdapters, LayoutPreset, TelemetrySnapshot, ToolResolver};
+use tony_core::{HostAdapters, LayoutNode, LayoutPreset, TelemetrySnapshot, ToolResolver};
 #[cfg(target_os = "linux")]
 use tony_daemon::adapters::LinuxHostAdapters;
 #[cfg(windows)]
@@ -224,6 +224,21 @@ fn set_workspace_layout(
 ) -> Result<BootstrapSnapshot, String> {
     let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
     mgr.set_layout(&workspace_id, layout).map_err(|e| e.to_string())?;
+    let resolver = system_tool_resolver();
+    Ok(mgr.snapshot(&resolver))
+}
+
+#[tauri::command]
+fn set_workspace_layout_tree(
+    workspace_id: String,
+    layout: LayoutPreset,
+    layout_tree: Option<LayoutNode>,
+    pane_order: Option<Vec<String>>,
+    state: State<'_, AppState>,
+) -> Result<BootstrapSnapshot, String> {
+    let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
+    mgr.set_layout_tree(&workspace_id, layout, layout_tree, pane_order)
+        .map_err(|e| e.to_string())?;
     let resolver = system_tool_resolver();
     Ok(mgr.snapshot(&resolver))
 }
@@ -493,6 +508,7 @@ pub fn run() {
             rename_workspace,
             remove_workspace,
             set_workspace_layout,
+            set_workspace_layout_tree,
             open_pane,
             focus_pane,
             close_pane,

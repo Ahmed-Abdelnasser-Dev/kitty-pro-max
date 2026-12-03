@@ -410,6 +410,7 @@ impl<K: KittyPort> DaemonEngine<K> {
                 root_dir,
                 kitty_tab_id: Some(tab.id),
                 layout: LayoutPreset::Split70_30,
+                layout_tree: None,
                 panes,
             }
         } else {
@@ -435,6 +436,7 @@ impl<K: KittyPort> DaemonEngine<K> {
                 root_dir: root_dir.clone(),
                 kitty_tab_id: tab_id,
                 layout: LayoutPreset::Split70_30,
+                layout_tree: None,
                 panes: vec![Pane {
                     id: "pane-1".into(),
                     title: "Shell".into(),
@@ -611,6 +613,7 @@ impl<K: KittyPort> DaemonEngine<K> {
             root_dir: expanded.clone(),
             kitty_tab_id: None,
             layout: LayoutPreset::Split70_30,
+            layout_tree: None,
             panes: vec![Pane {
                 id: pane_id,
                 title: "Shell".into(),

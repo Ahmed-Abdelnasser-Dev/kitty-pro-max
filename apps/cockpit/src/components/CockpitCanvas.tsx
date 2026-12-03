@@ -1,6 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, GripVertical, Maximize2, Minimize2, X } from "lucide-react";
-import type { DesktopPane, DesktopWorkspace, PaneKind, TelemetrySnapshot } from "../types";
+import type { DesktopPane, DesktopWorkspace, LayoutNode, PaneKind, TelemetrySnapshot } from "../types";
+import {
+  ROOT_SPLIT_PATH,
+  clampRatioBp,
+  getVisualLeafOrder,
+  hitTestDropZone,
+  normalizeTree,
+  solveLayout,
+  updateSplitRatio,
+  type DividerHandle,
+  type DropPreview,
+  type DropTarget,
+  type PaneRect,
+  type SplitAxis,
+  type ViewportSize,
+} from "../layout";
 import { AGENT_BRAND } from "./BrandIcons";
 import { PaneKindIcon } from "./Sidebar";
 import { TerminalPane } from "./TerminalPane";
@@ -14,8 +29,13 @@ import {
 export interface CockpitCanvasProps {
   workspace: DesktopWorkspace | null;
   visiblePanes: DesktopPane[];
-  splitRatio: number;
-  onSplitRatioChange: (pct: number) => void;
+  layoutTree?: LayoutNode | null;
+  splitRatio?: number;
+  onSplitRatioChange?: (pct: number) => void;
+  onUpdateSplitRatio?: (splitPath: string, ratioBp: number) => void;
+  onResetSplitRatio?: (splitPath: string) => void;
+  onDropPane?: (sourcePaneId: string, target: DropTarget) => void;
+  onLayoutInteractingChange?: (interacting: boolean) => void;
   theme: "dark" | "light";
   telemetry: TelemetrySnapshot | null;
   onTelemetryUpdate: (snap: TelemetrySnapshot) => void;
@@ -32,18 +52,64 @@ export interface CockpitCanvasProps {
   onDirtyChange: (paneId: string, dirty: boolean) => void;
 }
 
-const MIN_SPLIT = 25;
-const MAX_SPLIT = 80;
+const DEFAULT_VIEWPORT: ViewportSize = { width: 1200, height: 800 };
+const DIVIDER_HIT_THICKNESS_PX = 12;
+const DIVIDER_GAP_PX = 8;
+const DIVIDER_HIT_OFFSET_PX = (DIVIDER_HIT_THICKNESS_PX - DIVIDER_GAP_PX) / 2;
 
-function clampSplit(pct: number): number {
-  return Math.max(MIN_SPLIT, Math.min(MAX_SPLIT, Math.round(pct)));
+function measureElementSize(el: HTMLElement): ViewportSize | null {
+  const width = Math.round(el.clientWidth || el.getBoundingClientRect().width);
+  const height = Math.round(el.clientHeight || el.getBoundingClientRect().height);
+  if (width > 0 && height > 0) {
+    return { width, height };
+  }
+  return null;
+}
+
+function readDomPaneRects(root: HTMLElement): {
+  paneRects: Record<string, PaneRect>;
+  bounds: ViewportSize;
+} | null {
+  const nodes = root.querySelectorAll<HTMLElement>("[data-pane-id]");
+  const paneRects: Record<string, PaneRect> = {};
+  let maxRight = 0;
+  let maxBottom = 0;
+  let foundPositive = false;
+
+  for (const node of nodes) {
+    const id = node.dataset.paneId;
+    if (!id) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      foundPositive = true;
+      paneRects[id] = {
+        x: rect.left,
+        y: rect.top,
+        width: rect.width,
+        height: rect.height,
+      };
+      maxRight = Math.max(maxRight, rect.right);
+      maxBottom = Math.max(maxBottom, rect.bottom);
+    }
+  }
+
+  if (!foundPositive) return null;
+  return {
+    paneRects,
+    bounds: { width: Math.max(1, maxRight), height: Math.max(1, maxBottom) },
+  };
 }
 
 export function CockpitCanvas({
   workspace,
   visiblePanes,
+  layoutTree,
   splitRatio,
   onSplitRatioChange,
+  onUpdateSplitRatio,
+  onResetSplitRatio,
+  onDropPane,
+  onLayoutInteractingChange,
   theme,
   telemetry,
   onTelemetryUpdate,
@@ -60,7 +126,20 @@ export function CockpitCanvas({
   onDirtyChange,
 }: CockpitCanvasProps) {
   const canvasRef = useRef<HTMLDivElement | null>(null);
-  const [dragging, setDragging] = useState(false);
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const [viewportSize, setViewportSize] = useState<ViewportSize>(DEFAULT_VIEWPORT);
+
+  const activeDividerRef = useRef<{
+    path: string;
+    axis: SplitAxis;
+    startClientPos: number;
+    startRatioBp: number;
+    minRatioBp: number;
+    maxRatioBp: number;
+    totalPx: number;
+  } | null>(null);
+  const [activeDividerPath, setActiveDividerPath] = useState<string | null>(null);
+
   const dragRef = useRef<{
     paneId: string;
     startX: number;
@@ -68,10 +147,13 @@ export function CockpitCanvas({
     active: boolean;
   } | null>(null);
   const [draggingPaneId, setDraggingPaneId] = useState<string | null>(null);
-  const [dropTargetPaneId, setDropTargetPaneId] = useState<string | null>(null);
+  const [dragPointer, setDragPointer] = useState<{ x: number; y: number } | null>(null);
+  const [dropPreview, setDropPreview] = useState<DropPreview | null>(null);
   const [webpageMetaByPaneId, setWebpageMetaByPaneId] = useState<
     Record<string, { title: string; faviconUrl: string | null }>
   >({});
+
+  const hasPanes = Boolean(workspace && visiblePanes.length > 0);
 
   const handleWebpageMetaChange = useCallback(
     (paneId: string, meta: { title: string; faviconUrl: string | null }) => {
@@ -103,45 +185,204 @@ export function CockpitCanvas({
   }, [workspace?.panes]);
 
   useEffect(() => {
-    if (!dragging) return;
-    const onMove = (e: MouseEvent) => {
-      if (!canvasRef.current) return;
-      const rect = canvasRef.current.getBoundingClientRect();
-      if (rect.width <= 0) return;
-      const pct = ((e.clientX - rect.left) / rect.width) * 100;
-      onSplitRatioChange(clampSplit(pct));
-    };
-    const onUp = () => setDragging(false);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-    return () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-    };
-  }, [dragging, onSplitRatioChange]);
+    const el = viewportRef.current;
+    if (!el) return;
 
+    const initial = measureElementSize(el);
+    if (initial) {
+      setViewportSize(initial);
+    }
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      const nextWidth = Math.round(entry?.contentRect.width ?? 0);
+      const nextHeight = Math.round(entry?.contentRect.height ?? 0);
+      const next =
+        nextWidth > 0 && nextHeight > 0
+          ? { width: nextWidth, height: nextHeight }
+          : measureElementSize(el);
+      if (!next) return;
+      setViewportSize((prev) =>
+        prev.width === next.width && prev.height === next.height ? prev : next
+      );
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasPanes]);
+
+  const visiblePaneIds = useMemo(() => visiblePanes.map((pane) => pane.id), [visiblePanes]);
+  const rawTree = layoutTree !== undefined ? layoutTree : workspace?.layout_tree;
+
+  const effectiveTree = useMemo(() => {
+    if (!workspace || visiblePaneIds.length === 0) return null;
+    let normalized = normalizeTree(rawTree, visiblePaneIds, workspace.layout, viewportSize);
+    if (
+      normalized &&
+      !rawTree &&
+      splitRatio !== undefined &&
+      normalized.type === "split"
+    ) {
+      normalized = updateSplitRatio(normalized, ROOT_SPLIT_PATH, splitRatio * 10);
+    }
+    return normalized;
+  }, [workspace, rawTree, visiblePaneIds, viewportSize, splitRatio]);
+
+  const visualOrderIds = useMemo(
+    () => getVisualLeafOrder(effectiveTree, visiblePanes),
+    [effectiveTree, visiblePanes]
+  );
+
+  const visualIndexMap = useMemo(() => {
+    const map = new Map<string, number>();
+    visualOrderIds.forEach((id, index) => map.set(id, index));
+    return map;
+  }, [visualOrderIds]);
+
+  const solved = useMemo(
+    () => solveLayout(effectiveTree, visualOrderIds, viewportSize),
+    [effectiveTree, visualOrderIds, viewportSize]
+  );
+
+  // Keep DOM order independent of visual order so rearranging never remounts Panes.
+  const stablePanes = useMemo(
+    () => [...visiblePanes].sort((a, b) => a.id.localeCompare(b.id)),
+    [visiblePanes]
+  );
+
+  const defaultRatio = workspace?.layout === "split50_50" ? 50 : 70;
+  const onSplitRatioChangeRef = useRef(onSplitRatioChange);
+  onSplitRatioChangeRef.current = onSplitRatioChange;
+  const onUpdateSplitRatioRef = useRef(onUpdateSplitRatio);
+  onUpdateSplitRatioRef.current = onUpdateSplitRatio;
+  const onResetSplitRatioRef = useRef(onResetSplitRatio);
+  onResetSplitRatioRef.current = onResetSplitRatio;
+  const onDropPaneRef = useRef(onDropPane);
+  onDropPaneRef.current = onDropPane;
   const onSwapPanesRef = useRef(onSwapPanes);
   onSwapPanesRef.current = onSwapPanes;
+  const solvedRef = useRef(solved);
+  solvedRef.current = solved;
+  const viewportSizeRef = useRef(viewportSize);
+  viewportSizeRef.current = viewportSize;
+  const visiblePaneCountRef = useRef(visiblePanes.length);
+  visiblePaneCountRef.current = visiblePanes.length;
+
+  const commitDividerRatio = useCallback(
+    (path: string, ratioBp: number, minRatioBp: number, maxRatioBp: number) => {
+      const clamped = clampRatioBp(Math.min(maxRatioBp, Math.max(minRatioBp, Math.round(ratioBp))));
+      if (onUpdateSplitRatioRef.current) {
+        onUpdateSplitRatioRef.current(path, clamped);
+      } else if (path === ROOT_SPLIT_PATH) {
+        onSplitRatioChangeRef.current?.(Math.round(clamped / 10));
+      }
+    },
+    []
+  );
+
+  const resetDividerRatio = useCallback(
+    (path: string) => {
+      if (onResetSplitRatioRef.current) {
+        onResetSplitRatioRef.current(path);
+      } else if (path === ROOT_SPLIT_PATH) {
+        onSplitRatioChangeRef.current?.(defaultRatio);
+      }
+    },
+    [defaultRatio]
+  );
 
   useEffect(() => {
-    const findTargetPane = (clientX: number, clientY: number): string | null => {
-      const root = canvasRef.current;
-      if (!root) return null;
-      const nodes = root.querySelectorAll<HTMLElement>("[data-pane-id]");
-      for (const node of nodes) {
-        const rect = node.getBoundingClientRect();
-        if (
-          clientX >= rect.left &&
-          clientX <= rect.right &&
-          clientY >= rect.top &&
-          clientY <= rect.bottom
-        ) {
-          return node.dataset.paneId ?? null;
-        }
-      }
-      return null;
+    const onPointerMove = (e: PointerEvent) => {
+      const active = activeDividerRef.current;
+      if (!active) return;
+      const currentPos = active.axis === "col" ? e.clientX : e.clientY;
+      const deltaPx = currentPos - active.startClientPos;
+      const deltaBp = (deltaPx / Math.max(1, active.totalPx)) * 1000;
+      commitDividerRatio(
+        active.path,
+        active.startRatioBp + deltaBp,
+        active.minRatioBp,
+        active.maxRatioBp
+      );
     };
 
+    const endDividerDrag = () => {
+      if (!activeDividerRef.current) return;
+      activeDividerRef.current = null;
+      setActiveDividerPath(null);
+    };
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", endDividerDrag);
+    window.addEventListener("pointercancel", endDividerDrag);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", endDividerDrag);
+      window.removeEventListener("pointercancel", endDividerDrag);
+    };
+  }, [commitDividerRatio]);
+
+  const computeDropPreview = useCallback(
+    (clientX: number, clientY: number, sourcePaneId: string): DropPreview | null => {
+      const viewportEl = viewportRef.current;
+      const viewportRect = viewportEl?.getBoundingClientRect();
+      const paneCount = visiblePaneCountRef.current;
+
+      let pointerX = clientX;
+      let pointerY = clientY;
+      let scrollLeft = 0;
+      let scrollTop = 0;
+      let viewportWidth = viewportSizeRef.current.width;
+      let viewportHeight = viewportSizeRef.current.height;
+      let paneRects = solvedRef.current.paneRects;
+
+      if (viewportEl && viewportRect && viewportRect.width > 0 && viewportRect.height > 0) {
+        pointerX = clientX - viewportRect.left;
+        pointerY = clientY - viewportRect.top;
+        scrollLeft = viewportEl.scrollLeft;
+        scrollTop = viewportEl.scrollTop;
+        viewportWidth = viewportEl.clientWidth || viewportRect.width;
+        viewportHeight = viewportEl.clientHeight || viewportRect.height;
+      } else if (canvasRef.current) {
+        const domRects = readDomPaneRects(canvasRef.current);
+        if (domRects) {
+          paneRects = domRects.paneRects;
+          viewportWidth = domRects.bounds.width;
+          viewportHeight = domRects.bounds.height;
+        }
+      }
+
+      const preview = hitTestDropZone({
+        pointerX,
+        pointerY,
+        scrollLeft,
+        scrollTop,
+        viewportWidth,
+        viewportHeight,
+        sourcePaneId,
+        paneRects,
+        paneCount,
+      });
+      if (!preview) return null;
+
+      if (!onDropPaneRef.current) {
+        if (preview.target.kind === "canvas-edge") return null;
+        if (preview.target.kind === "pane-edge") {
+          const targetId = preview.target.targetPaneId;
+          return {
+            target: { kind: "swap", targetPaneId: targetId },
+            rect: paneRects[targetId] ?? preview.rect,
+            label: "Swap",
+          };
+        }
+      }
+
+      return preview;
+    },
+    []
+  );
+
+  useEffect(() => {
     const onPointerMove = (e: PointerEvent) => {
       const current = dragRef.current;
       if (!current) return;
@@ -152,8 +393,8 @@ export function CockpitCanvas({
         current.active = true;
         setDraggingPaneId(current.paneId);
       }
-      const hit = findTargetPane(e.clientX, e.clientY);
-      setDropTargetPaneId(hit && hit !== current.paneId ? hit : null);
+      setDragPointer({ x: e.clientX, y: e.clientY });
+      setDropPreview(computeDropPreview(e.clientX, e.clientY, current.paneId));
     };
 
     const finishDrag = (e: PointerEvent, commit: boolean) => {
@@ -161,13 +402,18 @@ export function CockpitCanvas({
       if (!current) return;
       dragRef.current = null;
       if (commit && current.active) {
-        const hit = findTargetPane(e.clientX, e.clientY);
-        if (hit && hit !== current.paneId) {
-          onSwapPanesRef.current?.(current.paneId, hit);
+        const preview = computeDropPreview(e.clientX, e.clientY, current.paneId);
+        if (preview) {
+          if (onDropPaneRef.current) {
+            onDropPaneRef.current(current.paneId, preview.target);
+          } else if (preview.target.kind === "swap") {
+            onSwapPanesRef.current?.(current.paneId, preview.target.targetPaneId);
+          }
         }
       }
       setDraggingPaneId(null);
-      setDropTargetPaneId(null);
+      setDragPointer(null);
+      setDropPreview(null);
     };
 
     const onPointerUp = (e: PointerEvent) => finishDrag(e, true);
@@ -180,83 +426,109 @@ export function CockpitCanvas({
       window.removeEventListener("pointerup", onPointerUp);
       window.removeEventListener("pointercancel", onPointerCancel);
     };
-  }, []);
+  }, [computeDropPreview]);
 
-  const defaultRatio = workspace?.layout === "split50_50" ? 50 : 70;
   const isReordering = draggingPaneId !== null;
+  const isInteracting = isReordering || activeDividerPath !== null;
 
-  const handleKeyboardReorder = (
-    paneIndex: number,
-    paneId: string,
-    key: string
-  ): boolean => {
-    if (visiblePanes.length <= 1 || !onSwapPanes) return false;
+  const prevInteractingRef = useRef(false);
+  useEffect(() => {
+    if (prevInteractingRef.current !== isInteracting) {
+      prevInteractingRef.current = isInteracting;
+      onLayoutInteractingChange?.(isInteracting);
+    }
+  }, [isInteracting, onLayoutInteractingChange]);
+
+  const draggingPane = useMemo(
+    () => (draggingPaneId ? visiblePanes.find((p) => p.id === draggingPaneId) ?? null : null),
+    [draggingPaneId, visiblePanes]
+  );
+
+  const handleKeyboardReorder = (paneId: string, key: string): boolean => {
+    if (visualOrderIds.length <= 1 || (!onDropPane && !onSwapPanes)) return false;
+    const paneIndex = visualOrderIds.indexOf(paneId);
+    if (paneIndex < 0) return false;
+
     let targetIdx: number | null = null;
     if (key === "ArrowLeft" || key === "ArrowUp") {
       targetIdx = paneIndex > 0 ? paneIndex - 1 : null;
     } else if (key === "ArrowRight" || key === "ArrowDown") {
-      targetIdx = paneIndex < visiblePanes.length - 1 ? paneIndex + 1 : null;
+      targetIdx = paneIndex < visualOrderIds.length - 1 ? paneIndex + 1 : null;
     } else if (key === "Home") {
       targetIdx = paneIndex > 0 ? 0 : null;
     }
     if (targetIdx === null) return false;
-    const target = visiblePanes[targetIdx];
-    if (target && target.id !== paneId) {
-      onSwapPanes(paneId, target.id);
+
+    const targetId = visualOrderIds[targetIdx];
+    if (targetId && targetId !== paneId) {
+      if (onDropPane) {
+        onDropPane(paneId, { kind: "swap", targetPaneId: targetId });
+      } else {
+        onSwapPanes?.(paneId, targetId);
+      }
     }
     return true;
   };
 
-  const renderPane = (
-    pane: DesktopPane,
-    paneIndex: number,
-    focused: boolean,
-    isFocusMode: boolean,
-    extraClass: string,
-    style?: React.CSSProperties
-  ) => (
-    <PaneContainer
-      key={pane.id}
-      pane={pane}
-      workspaceId={workspace?.id ?? "default"}
-      webpageMeta={pane.kind.type === "webpage" ? webpageMetaByPaneId[pane.id] : undefined}
-      onWebpageMetaChange={
-        pane.kind.type === "webpage"
-          ? (meta) => handleWebpageMetaChange(pane.id, meta)
-          : undefined
-      }
-      focused={focused}
-      theme={theme}
-      rootDir={workspace?.root_dir ?? "."}
-      isFocusMode={isFocusMode}
-      canReorder={visiblePanes.length > 1}
-      isDragging={draggingPaneId === pane.id}
-      isDropTarget={isReordering && dropTargetPaneId === pane.id}
-      disableBodyPointerEvents={isReordering}
-      onStartDrag={(clientX, clientY) => {
-        if (visiblePanes.length <= 1) return;
-        dragRef.current = { paneId: pane.id, startX: clientX, startY: clientY, active: false };
-      }}
-      onReorderKeyDown={(key) => handleKeyboardReorder(paneIndex, pane.id, key)}
-      onFocus={() => onFocusPane(pane.id)}
-      onToggleFocus={onToggleFocus}
-      onClose={() => onClosePane(pane)}
-      onOpenFile={onOpenFile}
-      onUpdateUrl={onUpdatePaneUrl ? (url) => onUpdatePaneUrl(pane.id, url) : undefined}
-      onDirtyChange={(dirty) => onDirtyChange(pane.id, dirty)}
-      telemetry={telemetry}
-      onTelemetryUpdate={onTelemetryUpdate}
-      className={extraClass}
-      style={style}
-    />
-  );
+  const handleDividerKeyDown = (divider: DividerHandle, e: React.KeyboardEvent) => {
+    const step = e.shiftKey ? 100 : 50;
+    const decKey = divider.axis === "col" ? "ArrowLeft" : "ArrowUp";
+    const incKey = divider.axis === "col" ? "ArrowRight" : "ArrowDown";
+
+    if (e.key === decKey) {
+      e.preventDefault();
+      commitDividerRatio(divider.path, divider.ratioBp - step, divider.minRatioBp, divider.maxRatioBp);
+    } else if (e.key === incKey) {
+      e.preventDefault();
+      commitDividerRatio(divider.path, divider.ratioBp + step, divider.minRatioBp, divider.maxRatioBp);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      commitDividerRatio(divider.path, divider.minRatioBp, divider.minRatioBp, divider.maxRatioBp);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      commitDividerRatio(divider.path, divider.maxRatioBp, divider.minRatioBp, divider.maxRatioBp);
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      resetDividerRatio(divider.path);
+    }
+  };
+
+  const isFocusMode = visiblePanes.length === 1 && workspace?.layout === "focus";
+  const prevCanvasContextRef = useRef<{
+    workspaceId: string | undefined;
+    isFocusMode: boolean;
+  }>({
+    workspaceId: workspace?.id,
+    isFocusMode,
+  });
+
+  useEffect(() => {
+    const prev = prevCanvasContextRef.current;
+    prevCanvasContextRef.current = { workspaceId: workspace?.id, isFocusMode };
+    const switchedWorkspace =
+      prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
+    const toggledFocus =
+      prev.workspaceId === workspace?.id && prev.isFocusMode !== isFocusMode;
+    if (!switchedWorkspace && !toggledFocus) {
+      return;
+    }
+    activeDividerRef.current = null;
+    dragRef.current = null;
+    setActiveDividerPath(null);
+    setDraggingPaneId(null);
+    setDragPointer(null);
+    setDropPreview(null);
+  }, [workspace?.id, isFocusMode]);
+
+  const singleDivider = solved.dividers.length === 1;
 
   return (
     <main
       ref={canvasRef}
       aria-label="Cockpit canvas"
-      className={`relative flex min-w-0 flex-1 flex-col md:flex-row gap-2 md:gap-0 overflow-hidden p-2.5 ${
-        dragging || isReordering ? "select-none" : ""
+      data-layout-interacting={isInteracting ? "true" : undefined}
+      className={`relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-2.5 ${
+        isInteracting ? "select-none" : ""
       }`}
       style={{ background: "var(--color-bg-canvas)" }}
     >
@@ -320,78 +592,202 @@ export function CockpitCanvas({
           </button>
         </div>
       ) : (
-        <>
-          {renderPane(
-            visiblePanes[0],
-            0,
-            visiblePanes.length === 1 || workspace.focused_pane_id === visiblePanes[0].id,
-            visiblePanes.length === 1 && workspace.layout === "focus",
-            visiblePanes.length === 1 ? "flex-1" : "split-primary",
-            visiblePanes.length === 1
-              ? undefined
-              : { ["--split-ratio" as string]: `${splitRatio}%` }
-          )}
+        <div
+          ref={viewportRef}
+          className={`relative min-h-0 min-w-0 flex-1 ${
+            solved.compact ? "overflow-y-auto overflow-x-hidden" : "overflow-auto"
+          }`}
+        >
+          <div
+            data-testid="cockpit-stage"
+            className={solved.compact ? "relative flex min-h-full w-full flex-col gap-2" : "relative"}
+            style={
+              solved.compact
+                ? undefined
+                : { width: solved.virtualWidth, height: solved.virtualHeight }
+            }
+          >
+            {stablePanes.map((pane) => {
+              const rect = solved.paneRects[pane.id];
+              const focused =
+                visiblePanes.length === 1 || workspace.focused_pane_id === pane.id;
+              const isDropTarget =
+                isReordering &&
+                dropPreview?.target.kind === "swap" &&
+                dropPreview.target.targetPaneId === pane.id;
 
-          {visiblePanes.length > 1 && (
-            <>
-              {/* Accessible Resizable Split Divider (Desktop horizontal split) */}
-              <div
-                role="separator"
-                tabIndex={0}
-                aria-label="Resize panes"
-                aria-orientation="vertical"
-                aria-valuenow={splitRatio}
-                aria-valuemin={MIN_SPLIT}
-                aria-valuemax={MAX_SPLIT}
-                title="Drag or use Left/Right arrows to resize (Enter to reset)"
-                onMouseDown={(e) => {
-                  e.preventDefault();
-                  setDragging(true);
-                }}
-                onDoubleClick={() => onSplitRatioChange(defaultRatio)}
-                onKeyDown={(e) => {
-                  const step = e.shiftKey ? 10 : 5;
-                  if (e.key === "ArrowLeft") {
-                    e.preventDefault();
-                    onSplitRatioChange(clampSplit(splitRatio - step));
-                  } else if (e.key === "ArrowRight") {
-                    e.preventDefault();
-                    onSplitRatioChange(clampSplit(splitRatio + step));
-                  } else if (e.key === "Home") {
-                    e.preventDefault();
-                    onSplitRatioChange(MIN_SPLIT);
-                  } else if (e.key === "End") {
-                    e.preventDefault();
-                    onSplitRatioChange(MAX_SPLIT);
-                  } else if (e.key === "Enter") {
-                    e.preventDefault();
-                    onSplitRatioChange(defaultRatio);
+              const paneStyle: React.CSSProperties = solved.compact
+                ? {
+                    order: visualIndexMap.get(pane.id) ?? 0,
+                    minHeight: 220,
+                    height: rect?.height,
                   }
-                }}
-                className="group hidden md:flex w-2.5 shrink-0 cursor-col-resize items-center justify-center rounded-[4px]"
-              >
-                <div
-                  className="h-10 w-[2px] rounded-full transition-colors group-hover:bg-[var(--color-accent)] group-focus-visible:bg-[var(--color-accent)]"
-                  style={{
-                    background: dragging ? "var(--color-accent)" : "var(--color-border-strong)",
-                  }}
-                />
-              </div>
+                : {
+                    position: "absolute",
+                    left: rect?.x ?? 0,
+                    top: rect?.y ?? 0,
+                    width: rect?.width ?? viewportSize.width,
+                    height: rect?.height ?? viewportSize.height,
+                  };
 
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2">
-                {visiblePanes.slice(1).map((pane, idx) =>
-                  renderPane(
-                    pane,
-                    idx + 1,
-                    workspace.focused_pane_id === pane.id,
-                    false,
-                    "flex-1 min-h-[140px]"
-                  )
-                )}
+              const paneClassName = solved.compact
+                ? "min-h-[220px] w-full flex-1 transition-colors"
+                : activeDividerPath === null
+                  ? "pane-rect-animated"
+                  : "transition-colors";
+
+              return (
+                <PaneContainer
+                  key={pane.id}
+                  pane={pane}
+                  workspaceId={workspace.id}
+                  webpageMeta={webpageMetaByPaneId[pane.id]}
+                  onWebpageMetaChange={(meta) => handleWebpageMetaChange(pane.id, meta)}
+                  focused={focused}
+                  theme={theme}
+                  rootDir={workspace.root_dir ?? "."}
+                  isFocusMode={isFocusMode}
+                  canReorder={visiblePanes.length > 1}
+                  isDragging={draggingPaneId === pane.id}
+                  isDropTarget={isDropTarget}
+                  disableBodyPointerEvents={isInteracting}
+                  onStartDrag={(clientX, clientY) => {
+                    if (visiblePanes.length <= 1) return;
+                    dragRef.current = {
+                      paneId: pane.id,
+                      startX: clientX,
+                      startY: clientY,
+                      active: false,
+                    };
+                  }}
+                  onReorderKeyDown={(key) => handleKeyboardReorder(pane.id, key)}
+                  onFocus={() => onFocusPane(pane.id)}
+                  onToggleFocus={onToggleFocus}
+                  onClose={() => onClosePane(pane)}
+                  onOpenFile={onOpenFile}
+                  onUpdateUrl={
+                    onUpdatePaneUrl ? (url) => onUpdatePaneUrl(pane.id, url) : undefined
+                  }
+                  onDirtyChange={(dirty) => onDirtyChange(pane.id, dirty)}
+                  telemetry={telemetry}
+                  onTelemetryUpdate={onTelemetryUpdate}
+                  className={paneClassName}
+                  style={paneStyle}
+                />
+              );
+            })}
+
+            {!solved.compact &&
+              solved.dividers.map((divider) => {
+                const isCol = divider.axis === "col";
+                const isActive = activeDividerPath === divider.path;
+                const ariaLabel = singleDivider
+                  ? "Resize panes"
+                  : `Resize ${isCol ? "columns" : "rows"} (${divider.path})`;
+                return (
+                  <div
+                    key={divider.path}
+                    role="separator"
+                    tabIndex={0}
+                    data-divider-path={divider.path}
+                    aria-label={ariaLabel}
+                    aria-orientation={isCol ? "vertical" : "horizontal"}
+                    aria-valuenow={Math.round(divider.ratioBp / 10)}
+                    aria-valuemin={Math.round(divider.minRatioBp / 10)}
+                    aria-valuemax={Math.round(divider.maxRatioBp / 10)}
+                    title={
+                      isCol
+                        ? "Drag or use Left/Right arrows to resize (Enter to reset)"
+                        : "Drag or use Up/Down arrows to resize (Enter to reset)"
+                    }
+                    onPointerDown={(e) => {
+                      if (e.button !== 0) return;
+                      e.preventDefault();
+                      e.stopPropagation();
+                      activeDividerRef.current = {
+                        path: divider.path,
+                        axis: divider.axis,
+                        startClientPos: isCol ? e.clientX : e.clientY,
+                        startRatioBp: divider.ratioBp,
+                        minRatioBp: divider.minRatioBp,
+                        maxRatioBp: divider.maxRatioBp,
+                        totalPx: divider.totalPx,
+                      };
+                      setActiveDividerPath(divider.path);
+                    }}
+                    onDoubleClick={() => resetDividerRatio(divider.path)}
+                    onKeyDown={(e) => handleDividerKeyDown(divider, e)}
+                    style={{
+                      left: isCol ? divider.x - DIVIDER_HIT_OFFSET_PX : divider.x,
+                      top: isCol ? divider.y : divider.y - DIVIDER_HIT_OFFSET_PX,
+                      width: isCol ? DIVIDER_HIT_THICKNESS_PX : divider.length,
+                      height: isCol ? divider.length : DIVIDER_HIT_THICKNESS_PX,
+                    }}
+                    className={`group absolute z-10 flex items-center justify-center rounded-[4px] focus-visible:outline-2 focus-visible:outline-[var(--color-accent)] focus-visible:outline-offset-[-2px] ${
+                      isCol ? "cursor-col-resize" : "cursor-row-resize"
+                    }`}
+                  >
+                    <div
+                      className={`${
+                        isCol ? "h-10 w-[2px]" : "h-[2px] w-10"
+                      } rounded-full bg-[var(--color-border-strong)] transition-colors group-hover:bg-[var(--color-accent)] group-focus-visible:bg-[var(--color-accent)]`}
+                      style={isActive ? { background: "var(--color-accent)" } : undefined}
+                    />
+                  </div>
+                );
+              })}
+
+            {isReordering && dropPreview && (
+              <div
+                data-testid="drop-zone-ghost"
+                className="drop-zone-ghost pointer-events-none absolute z-20 flex items-center justify-center rounded-[10px]"
+                style={{
+                  left: dropPreview.rect.x,
+                  top: dropPreview.rect.y,
+                  width: dropPreview.rect.width,
+                  height: dropPreview.rect.height,
+                  border: "2px dashed var(--color-accent)",
+                  background: "rgba(59, 130, 246, 0.14)",
+                }}
+              >
+                <span
+                  className="rounded-[6px] px-2.5 py-1 text-[11.5px] font-medium shadow-sm"
+                  style={{
+                    background: "var(--color-bg-surface)",
+                    border: "1px solid var(--color-accent)",
+                    color: "var(--color-text-primary)",
+                  }}
+                >
+                  {dropPreview.label}
+                </span>
               </div>
-            </>
-          )}
-        </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {draggingPane && dragPointer && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="pane-drag-ghost"
+          className="drag-ghost-enter pointer-events-none fixed z-50 flex max-w-[260px] flex-col gap-0.5 rounded-[8px] px-3 py-2 shadow-xl"
+          style={{
+            left: Math.max(8, Math.min(dragPointer.x + 14, Math.max(8, window.innerWidth - 260))),
+            top: Math.max(8, Math.min(dragPointer.y + 14, Math.max(8, window.innerHeight - 64))),
+            background: "var(--color-bg-surface)",
+            border: "1px solid var(--color-accent)",
+            color: "var(--color-text-primary)",
+          }}
+        >
+          <div className="flex items-center gap-1.5">
+            <PaneKindIcon kind={draggingPane.kind} />
+            <span className="truncate text-[12.5px] font-medium">{draggingPane.title}</span>
+          </div>
+          <span className="text-[11px]" style={{ color: "var(--color-text-muted)" }}>
+            Drop on edge to split, center to swap
+          </span>
+        </div>
       )}
     </main>
   );
@@ -500,7 +896,7 @@ function PaneContainer({
         outlineOffset: isDropTarget ? "-1px" : undefined,
         opacity: isDragging ? 0.72 : 1,
       }}
-      className={`pane-enter flex min-w-0 flex-col overflow-hidden rounded-[10px] transition-colors ${className}`}
+      className={`pane-enter flex min-w-0 flex-col overflow-hidden rounded-[10px] ${className}`}
     >
       <div
         onPointerDown={(e) => {
@@ -530,7 +926,7 @@ function PaneContainer({
                   e.preventDefault();
                 }
               }}
-              className="flex min-h-[24px] min-w-[20px] shrink-0 cursor-grab items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--color-bg-hover)] active:cursor-grabbing"
+              className="flex min-h-[24px] min-w-[24px] shrink-0 cursor-grab items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--color-bg-hover)] active:cursor-grabbing"
               style={{ color: "var(--color-text-muted)" }}
             >
               <GripVertical size={13} aria-hidden="true" />

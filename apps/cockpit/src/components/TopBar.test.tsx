@@ -54,7 +54,9 @@ function renderTopBar(overrides: Partial<TopBarProps> = {}) {
     onNewWorkspace: vi.fn(),
     onOpenPalette: vi.fn(),
     onOpenPane: vi.fn(),
-    onCycleLayout: vi.fn(),
+    onApplyLayoutPreset: vi.fn(),
+    onEqualizeLayout: vi.fn(),
+    onToggleFocus: vi.fn(),
     onToggleTheme: vi.fn(),
     ...overrides,
   };
@@ -151,5 +153,105 @@ describe("TopBar", () => {
     await user.click(screen.getByRole("button", { name: /Gemini/i }));
     await user.keyboard("{/Shift}");
     expect(props.onOpenPane).toHaveBeenLastCalledWith({ type: "agent", agent: "gemini" }, true);
+  });
+
+  it("opens LayoutPicker menu mutually exclusively and closes on Escape or outside click", async () => {
+    const user = userEvent.setup();
+    renderTopBar();
+
+    const wsBtn = screen.getByRole("button", { name: /Switch workspace/i });
+    const newBtn = screen.getByRole("button", { name: "New Pane" });
+    const layoutBtn = screen.getByRole("button", { name: "Layout: 70/30 Split" });
+
+    expect(layoutBtn).toHaveAttribute("aria-haspopup", "menu");
+    expect(layoutBtn).toHaveAttribute("aria-expanded", "false");
+
+    // Opening Layout menu closes Workspaces menu
+    await user.click(wsBtn);
+    expect(screen.getByRole("menu", { name: "Workspaces" })).toBeInTheDocument();
+    await user.click(layoutBtn);
+    expect(screen.queryByRole("menu", { name: "Workspaces" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menu", { name: "Layout presets" })).toBeInTheDocument();
+    expect(layoutBtn).toHaveAttribute("aria-expanded", "true");
+
+    // Opening New Pane closes Layout menu, and opening Layout menu closes New Pane
+    await user.click(newBtn);
+    expect(screen.queryByRole("menu", { name: "Layout presets" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menu", { name: "New Pane" })).toBeInTheDocument();
+    await user.click(layoutBtn);
+    expect(screen.queryByRole("menu", { name: "New Pane" })).not.toBeInTheDocument();
+    expect(screen.getByRole("menu", { name: "Layout presets" })).toBeInTheDocument();
+
+    // Escape closes Layout menu and returns focus to trigger
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("menu", { name: "Layout presets" })).not.toBeInTheDocument();
+    expect(layoutBtn).toHaveFocus();
+
+    // Outside click closes Layout menu
+    await user.click(layoutBtn);
+    expect(screen.getByRole("menu", { name: "Layout presets" })).toBeInTheDocument();
+    await user.click(document.body);
+    expect(screen.queryByRole("menu", { name: "Layout presets" })).not.toBeInTheDocument();
+  });
+
+  it("exposes all layout presets and actions with >= 24px targets and dispatches callbacks", async () => {
+    const user = userEvent.setup();
+    const { props } = renderTopBar();
+
+    const layoutBtn = screen.getByRole("button", { name: "Layout: 70/30 Split" });
+    expect(layoutBtn.className).toMatch(/min-h-\[(2[89]|3\d)px\]/);
+    expect(layoutBtn.className).toMatch(/min-w-\[(2[89]|3\d)px\]/);
+
+    await user.click(layoutBtn);
+    const menu = screen.getByRole("menu", { name: "Layout presets" });
+
+    const expectedLabels = [
+      "Auto Balance",
+      "1+2 Split",
+      "2+1 (Wide Bottom)",
+      "2x2 Grid",
+      "Columns",
+      "Rows",
+      "70/30 Split",
+      "50/50 Split",
+      "Equalize Sizes",
+      "Focus",
+    ];
+
+    const items = screen.getAllByRole("menuitem");
+    expect(items).toHaveLength(expectedLabels.length);
+    for (const label of expectedLabels) {
+      const item = screen.getByRole("menuitem", { name: label });
+      expect(menu).toContainElement(item);
+      expect(item.className).toMatch(/min-h-\[(2[89]|3\d)px\]/);
+    }
+
+    // Keyboard navigation inside Layout presets menu
+    items[0].focus();
+    await user.keyboard("{ArrowDown}");
+    expect(items[1]).toHaveFocus();
+    await user.keyboard("{End}");
+    expect(items[items.length - 1]).toHaveFocus();
+    await user.keyboard("{Home}");
+    expect(items[0]).toHaveFocus();
+    await user.keyboard("{ArrowUp}");
+    expect(items[items.length - 1]).toHaveFocus();
+
+    // Clicking 2+1 (Wide Bottom) applies "two_plus_one"
+    await user.click(screen.getByRole("menuitem", { name: "2+1 (Wide Bottom)" }));
+    expect(props.onApplyLayoutPreset).toHaveBeenCalledWith("two_plus_one");
+    expect(screen.queryByRole("menu", { name: "Layout presets" })).not.toBeInTheDocument();
+
+    // Clicking Equalize Sizes invokes onEqualizeLayout
+    await user.click(layoutBtn);
+    await user.click(screen.getByRole("menuitem", { name: "Equalize Sizes" }));
+    expect(props.onEqualizeLayout).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu", { name: "Layout presets" })).not.toBeInTheDocument();
+
+    // Clicking Focus invokes onToggleFocus
+    await user.click(layoutBtn);
+    await user.click(screen.getByRole("menuitem", { name: "Focus" }));
+    expect(props.onToggleFocus).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("menu", { name: "Layout presets" })).not.toBeInTheDocument();
   });
 });
