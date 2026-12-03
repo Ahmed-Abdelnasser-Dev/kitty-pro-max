@@ -24,6 +24,9 @@ import { Sidebar } from "./components/Sidebar";
 import { TopBar } from "./components/TopBar";
 import { CockpitCanvas } from "./components/CockpitCanvas";
 import { StatusBar } from "./components/StatusBar";
+import { WindowBar } from "./components/WindowBar";
+import { WindowResizeHandles } from "./components/WindowResizeHandles";
+import { appWindow } from "./lib/window";
 
 export function App() {
   const [snap, setSnap] = useState<BootstrapSnapshot | null>(null);
@@ -48,6 +51,25 @@ export function App() {
   } | null>(null);
   const [dirtyPanes, setDirtyPanes] = useState<Record<string, boolean>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [windowMaximized, setWindowMaximized] = useState(false);
+  const [windowFocused, setWindowFocused] = useState(true);
+
+  useEffect(() => {
+    let mounted = true;
+    void appWindow.isMaximized().then((maximized) => {
+      if (mounted) {
+        setWindowMaximized(maximized);
+      }
+    });
+    const unsubscribe = appWindow.subscribeWindowState({
+      onMaximizedChange: setWindowMaximized,
+      onFocusChange: setWindowFocused,
+    });
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
 
   useEffect(() => {
     const html = document.documentElement;
@@ -310,11 +332,38 @@ export function App() {
     return activeWs.panes;
   }, [activeWs]);
 
+  const anyModalOpen =
+    paletteOpen ||
+    newWsOpen ||
+    appsOpen ||
+    settingsOpen ||
+    closeCandidate !== null ||
+    removeCandidate !== null;
+
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden"
-      style={{ background: "var(--color-bg-canvas)", color: "var(--color-text-primary)" }}
+      className={`flex h-screen w-screen flex-col overflow-hidden ${windowMaximized ? "border-0" : "border"}`}
+      style={{
+        background: "var(--color-bg-canvas)",
+        color: "var(--color-text-primary)",
+        borderColor: windowMaximized ? undefined : "var(--color-border-strong)",
+      }}
     >
+      <WindowResizeHandles
+        active={!windowMaximized && !anyModalOpen}
+        onStartResize={(dir) => void appWindow.startResizeDragging(dir)}
+      />
+
+      <WindowBar
+        activeWorkspace={activeWs}
+        maximized={windowMaximized}
+        focused={windowFocused}
+        onClose={() => void appWindow.close()}
+        onMinimize={() => void appWindow.minimize()}
+        onToggleMaximize={() => void appWindow.toggleMaximize()}
+        onStartDragging={() => void appWindow.startDragging()}
+      />
+
       {/* FIXED 1: TOP SECTION (44px) */}
       <TopBar
         sidebarOpen={sidebarOpen}
