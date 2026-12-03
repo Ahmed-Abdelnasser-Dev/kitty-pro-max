@@ -45,8 +45,19 @@ describe("WindowBar", () => {
       expect(btn.className).toContain("h-[24px]");
       expect(btn.className).toContain("w-[24px]");
     }
+    const controls = region.querySelector(".window-controls");
+    expect(controls).not.toBeNull();
+    const dots = Array.from(region.querySelectorAll(".window-dot"));
+    expect(dots.map((d) => d.getAttribute("data-kind"))).toEqual([
+      "close",
+      "minimize",
+      "maximize",
+    ]);
+    expect(region.querySelectorAll(".window-dot-glyph")).toHaveLength(3);
     expect(region).toHaveTextContent("Tony The Cat");
     expect(region).toHaveTextContent("tony-the-cat");
+    const titleBox = region.querySelector("[title*='tony-the-cat']");
+    expect(titleBox).toHaveAttribute("title", "tony-the-cat (/home/dev/tony-the-cat)");
     const img = region.querySelector("img");
     expect(img).not.toBeNull();
     expect(img).toHaveAttribute("aria-hidden", "true");

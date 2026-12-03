@@ -26,7 +26,11 @@ export interface AppWindowAdapter {
 }
 
 export function isTauriRuntime(): boolean {
-  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  try {
+    return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+  } catch {
+    return false;
+  }
 }
 
 async function runWindowCall<T>(fallback: T, fn: () => Promise<T>): Promise<T> {
@@ -56,7 +60,12 @@ export function createAppWindowAdapter(): AppWindowAdapter {
 
       let active = true;
       const unlistenFns: Array<() => void> = [];
-      const win = getCurrentWindow();
+      let win: ReturnType<typeof getCurrentWindow>;
+      try {
+        win = getCurrentWindow();
+      } catch {
+        return () => {};
+      }
 
       const register = (promise: Promise<() => void>) => {
         void promise

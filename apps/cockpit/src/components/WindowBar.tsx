@@ -121,7 +121,6 @@ export function WindowBar({
         aria-label="Window controls"
         className="window-controls flex items-center justify-self-start"
         onMouseDown={(e) => e.stopPropagation()}
-        onDoubleClick={(e) => e.stopPropagation()}
       >
         {controls.map(({ kind, label, onClick }) => (
           <button
