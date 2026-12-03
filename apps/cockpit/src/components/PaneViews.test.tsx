@@ -7,7 +7,7 @@ import {
   TextEditorView,
   WebpageView,
 } from "./PaneViews";
-import { api, type TelemetrySnapshot } from "../types";
+import { api, type BrowserNavPayload, type TelemetrySnapshot } from "../types";
 
 vi.mock("../types", async (importOriginal) => {
   const mod = await importOriginal<typeof import("../types")>();
@@ -20,14 +20,29 @@ vi.mock("../types", async (importOriginal) => {
       writeTextFile: vi.fn(),
       startContainer: vi.fn(),
       stopContainer: vi.fn(),
+      browserGetState: vi.fn().mockResolvedValue({ panes: {}, history_by_workspace: {} }),
+      browserSavePaneState: vi.fn().mockResolvedValue(undefined),
+      browserRecordHistory: vi.fn().mockResolvedValue([]),
       browserShow: vi.fn().mockResolvedValue(undefined),
       browserSetBounds: vi.fn().mockResolvedValue(undefined),
       browserHide: vi.fn().mockResolvedValue(undefined),
+      browserHidePane: vi.fn().mockResolvedValue(undefined),
       browserNavigate: vi.fn().mockResolvedValue(undefined),
       browserReload: vi.fn().mockResolvedValue(undefined),
+      browserStop: vi.fn().mockResolvedValue(undefined),
       browserGoBack: vi.fn().mockResolvedValue(undefined),
       browserGoForward: vi.fn().mockResolvedValue(undefined),
+      browserSetZoom: vi.fn().mockResolvedValue(undefined),
+      browserToggleDevtools: vi.fn().mockResolvedValue(true),
+      browserFind: vi.fn().mockResolvedValue(undefined),
+      browserClearFind: vi.fn().mockResolvedValue(undefined),
+      browserProbeLocal: vi.fn().mockResolvedValue(false),
+      browserCloseTab: vi.fn().mockResolvedValue(undefined),
       onBrowserNavigated: vi.fn().mockResolvedValue(() => {}),
+      onBrowserTabMeta: vi.fn().mockResolvedValue(() => {}),
+      onBrowserLoadError: vi.fn().mockResolvedValue(() => {}),
+      onBrowserNewTabRequested: vi.fn().mockResolvedValue(() => {}),
+      onBrowserFindResult: vi.fn().mockResolvedValue(() => {}),
       openExternalUrl: vi.fn().mockResolvedValue(undefined),
     },
   };
@@ -212,41 +227,48 @@ describe("PaneViews", () => {
       render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
 
       await waitFor(() => {
-        expect(api.browserShow).toHaveBeenCalledWith("pane-7", "http://localhost:5173", {
-          x: 40,
-          y: 80,
-          width: 600,
-          height: 400,
-        });
+        expect(api.browserShow).toHaveBeenCalledWith(
+          "pane-7",
+          expect.any(String),
+          "http://localhost:5173",
+          {
+            x: 40,
+            y: 80,
+            width: 600,
+            height: 400,
+          }
+        );
       });
     });
 
     it("hides the webview while a modal dialog or menu covers the Cockpit, and on unmount", async () => {
       const { unmount } = render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
       await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+      const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
 
       const dialog = document.createElement("div");
       dialog.setAttribute("aria-modal", "true");
       document.body.appendChild(dialog);
-      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7"));
+      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7", tabId));
 
       dialog.remove();
       await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(2));
 
       vi.mocked(api.browserHide).mockClear();
       unmount();
-      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7"));
+      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7", tabId));
     });
 
     it("hides the webview and renders a styled placeholder notice while layout is interacting", async () => {
       render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
       await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+      const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
 
       const canvas = document.createElement("div");
       canvas.setAttribute("data-layout-interacting", "true");
       document.body.appendChild(canvas);
 
-      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7"));
+      await waitFor(() => expect(api.browserHide).toHaveBeenCalledWith("pane-7", tabId));
       const host = screen.getByTestId("browser-host");
       expect(host).toHaveTextContent("Adjusting layout...");
       expect(host).toHaveTextContent("http://localhost:5173");
@@ -271,40 +293,81 @@ describe("PaneViews", () => {
     it("navigates the webview to normalized URLs and drives back, forward, reload and external open", async () => {
       const user = userEvent.setup();
       const onNavigate = vi.fn();
+      let emit: ((p: BrowserNavPayload) => void) | undefined;
+      vi.mocked(api.onBrowserNavigated).mockImplementation(async (handler) => {
+        emit = handler;
+        return () => {};
+      });
       render(
         <WebpageView paneId="pane-7" initialUrl="http://localhost:5173" onNavigate={onNavigate} />
       );
+      await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+      const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
 
       const urlInput = screen.getByRole("textbox", { name: "Page URL" });
       await user.clear(urlInput);
       await user.type(urlInput, "github.com{Enter}");
-      expect(api.browserNavigate).toHaveBeenCalledWith("pane-7", "https://github.com");
+      expect(api.browserNavigate).toHaveBeenCalledWith("pane-7", tabId, "https://github.com");
       expect(onNavigate).toHaveBeenCalledWith("https://github.com");
 
+      act(() =>
+        emit?.({
+          pane_id: "pane-7",
+          tab_id: tabId,
+          url: "https://github.com",
+          loading: false,
+          can_go_back: true,
+          can_go_forward: true,
+          progress: 1,
+        })
+      );
+
       await user.click(screen.getByRole("button", { name: "Back" }));
-      expect(api.browserGoBack).toHaveBeenCalledWith("pane-7");
+      expect(api.browserGoBack).toHaveBeenCalledWith("pane-7", tabId);
       await user.click(screen.getByRole("button", { name: "Forward" }));
-      expect(api.browserGoForward).toHaveBeenCalledWith("pane-7");
+      expect(api.browserGoForward).toHaveBeenCalledWith("pane-7", tabId);
       await user.click(screen.getByRole("button", { name: "Reload page" }));
-      expect(api.browserReload).toHaveBeenCalledWith("pane-7");
+      expect(api.browserReload).toHaveBeenCalledWith("pane-7", tabId);
 
       await user.click(screen.getByRole("button", { name: "Open in external browser" }));
       expect(api.openExternalUrl).toHaveBeenCalledWith("https://github.com");
     });
 
     it("follows in-page navigation reported by its own webview only", async () => {
-      let emit: ((p: { pane_id: string; url: string; loading: boolean }) => void) | undefined;
+      let emit: ((p: BrowserNavPayload) => void) | undefined;
       vi.mocked(api.onBrowserNavigated).mockImplementation(async (handler) => {
         emit = handler;
         return () => {};
       });
       render(<WebpageView paneId="pane-7" initialUrl="http://localhost:5173" />);
       await waitFor(() => expect(emit).toBeDefined());
+      await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+      const tabId = vi.mocked(api.browserShow).mock.calls[0][1];
 
-      act(() => emit!({ pane_id: "other", url: "https://example.com/", loading: false }));
+      act(() =>
+        emit!({
+          pane_id: "other",
+          tab_id: tabId,
+          url: "https://example.com/",
+          loading: false,
+          can_go_back: false,
+          can_go_forward: false,
+          progress: 1,
+        })
+      );
       expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue("http://localhost:5173");
 
-      act(() => emit!({ pane_id: "pane-7", url: "http://localhost:5173/about", loading: false }));
+      act(() =>
+        emit!({
+          pane_id: "pane-7",
+          tab_id: tabId,
+          url: "http://localhost:5173/about",
+          loading: false,
+          can_go_back: true,
+          can_go_forward: false,
+          progress: 1,
+        })
+      );
       expect(screen.getByRole("textbox", { name: "Page URL" })).toHaveValue(
         "http://localhost:5173/about"
       );

@@ -141,7 +141,83 @@ export interface EnsurePtyResult {
 /** Logical (CSS px) rectangle of a native browser webview inside the main window. */
 export type BrowserBounds = { x: number; y: number; width: number; height: number };
 
-export type BrowserNavPayload = { pane_id: string; url: string; loading: boolean };
+export type BrowserErrorCategory =
+  | "connection_refused"
+  | "offline"
+  | "dns"
+  | "timeout"
+  | "tls"
+  | "unknown";
+
+export interface BrowserTabState {
+  id: string;
+  url: string | null;
+  title: string;
+  favicon_url: string | null;
+}
+
+export interface BrowserPaneState {
+  tabs_visible: boolean;
+  active_tab_id: string;
+  tabs: BrowserTabState[];
+}
+
+export type BrowserHistoryKind = "search" | "url";
+
+export interface BrowserHistoryEntry {
+  id: string;
+  kind: BrowserHistoryKind;
+  query_or_url: string;
+  resolved_url: string;
+  title: string;
+  favicon_url: string | null;
+  last_visited_ms: number;
+  visit_count: number;
+}
+
+export interface BrowserStateSnapshot {
+  panes: Record<string, BrowserPaneState>;
+  history_by_workspace: Record<string, BrowserHistoryEntry[]>;
+}
+
+export type BrowserNavPayload = {
+  pane_id: string;
+  tab_id: string;
+  url: string;
+  loading: boolean;
+  can_go_back: boolean;
+  can_go_forward: boolean;
+  progress: number;
+};
+
+export type BrowserTabMetaPayload = {
+  pane_id: string;
+  tab_id: string;
+  title?: string | null;
+  favicon_url?: string | null;
+};
+
+export type BrowserLoadErrorPayload = {
+  pane_id: string;
+  tab_id: string;
+  url: string;
+  category: BrowserErrorCategory;
+  code: string;
+  message: string;
+};
+
+export type BrowserNewTabPayload = {
+  pane_id: string;
+  source_tab_id: string;
+  url: string;
+};
+
+export type BrowserFindResultPayload = {
+  pane_id: string;
+  tab_id: string;
+  active_match: number;
+  total_matches: number;
+};
 
 export const api = {
   getBootstrapState: () => invoke<BootstrapSnapshot>("get_bootstrap_state"),
@@ -190,18 +266,84 @@ export const api = {
     invoke<BootstrapSnapshot>("update_pane_url", { workspaceId, paneId, url }),
   swapPanes: (workspaceId: string, sourcePaneId: string, targetPaneId: string) =>
     invoke<BootstrapSnapshot>("swap_panes", { workspaceId, sourcePaneId, targetPaneId }),
-  browserShow: (paneId: string, url: string, bounds: BrowserBounds) =>
-    invoke<void>("browser_show", { paneId, url, bounds }),
-  browserSetBounds: (paneId: string, bounds: BrowserBounds) =>
-    invoke<void>("browser_set_bounds", { paneId, bounds }),
-  browserHide: (paneId: string) => invoke<void>("browser_hide", { paneId }),
-  browserNavigate: (paneId: string, url: string) =>
-    invoke<void>("browser_navigate", { paneId, url }),
-  browserReload: (paneId: string) => invoke<void>("browser_reload", { paneId }),
-  browserGoBack: (paneId: string) => invoke<void>("browser_go_back", { paneId }),
-  browserGoForward: (paneId: string) => invoke<void>("browser_go_forward", { paneId }),
+  browserGetState: () => invoke<BrowserStateSnapshot>("browser_get_state"),
+  browserSavePaneState: (paneId: string, paneState: BrowserPaneState) =>
+    invoke<void>("browser_save_pane_state", { paneId, paneState }),
+  browserRecordHistory: (
+    workspaceId: string,
+    kind: BrowserHistoryKind,
+    queryOrUrl: string,
+    resolvedUrl: string,
+    title: string,
+    faviconUrl: string | null = null
+  ) =>
+    invoke<BrowserHistoryEntry[]>("browser_record_history", {
+      workspaceId,
+      kind,
+      queryOrUrl,
+      resolvedUrl,
+      title,
+      faviconUrl,
+    }),
+  browserUpdateHistoryMeta: (
+    workspaceId: string,
+    resolvedUrl: string,
+    title: string | null = null,
+    faviconUrl: string | null = null
+  ) =>
+    invoke<BrowserHistoryEntry[]>("browser_update_history_meta", {
+      workspaceId,
+      resolvedUrl,
+      title,
+      faviconUrl,
+    }),
+  browserDeleteHistoryEntry: (workspaceId: string, entryId: string) =>
+    invoke<BrowserHistoryEntry[]>("browser_delete_history_entry", { workspaceId, entryId }),
+  browserClearWorkspaceHistory: (workspaceId: string) =>
+    invoke<void>("browser_clear_workspace_history", { workspaceId }),
+  browserShow: (paneId: string, tabId: string, url: string, bounds: BrowserBounds) =>
+    invoke<void>("browser_show", { paneId, tabId, url, bounds }),
+  browserSetBounds: (paneId: string, tabId: string, bounds: BrowserBounds) =>
+    invoke<void>("browser_set_bounds", { paneId, tabId, bounds }),
+  browserHide: (paneId: string, tabId: string) =>
+    invoke<void>("browser_hide", { paneId, tabId }),
+  browserHidePane: (paneId: string) => invoke<void>("browser_hide_pane", { paneId }),
+  browserNavigate: (paneId: string, tabId: string, url: string) =>
+    invoke<void>("browser_navigate", { paneId, tabId, url }),
+  browserReload: (paneId: string, tabId: string) =>
+    invoke<void>("browser_reload", { paneId, tabId }),
+  browserStop: (paneId: string, tabId: string) =>
+    invoke<void>("browser_stop", { paneId, tabId }),
+  browserGoBack: (paneId: string, tabId: string) =>
+    invoke<void>("browser_go_back", { paneId, tabId }),
+  browserGoForward: (paneId: string, tabId: string) =>
+    invoke<void>("browser_go_forward", { paneId, tabId }),
+  browserSetZoom: (paneId: string, tabId: string, scaleFactor: number) =>
+    invoke<void>("browser_set_zoom", { paneId, tabId, scaleFactor }),
+  browserToggleDevtools: (paneId: string, tabId: string) =>
+    invoke<boolean>("browser_toggle_devtools", { paneId, tabId }),
+  browserFind: (
+    paneId: string,
+    tabId: string,
+    query: string,
+    forward: boolean,
+    findNext: boolean
+  ) => invoke<void>("browser_find", { paneId, tabId, query, forward, findNext }),
+  browserClearFind: (paneId: string, tabId: string) =>
+    invoke<void>("browser_clear_find", { paneId, tabId }),
+  browserProbeLocal: (url: string) => invoke<boolean>("browser_probe_local", { url }),
+  browserCloseTab: (paneId: string, tabId: string) =>
+    invoke<void>("browser_close_tab", { paneId, tabId }),
   onBrowserNavigated: (handler: (payload: BrowserNavPayload) => void): Promise<UnlistenFn> =>
     listen<BrowserNavPayload>("browser-navigated", (event) => handler(event.payload)),
+  onBrowserTabMeta: (handler: (payload: BrowserTabMetaPayload) => void): Promise<UnlistenFn> =>
+    listen<BrowserTabMetaPayload>("browser-tab-meta", (event) => handler(event.payload)),
+  onBrowserLoadError: (handler: (payload: BrowserLoadErrorPayload) => void): Promise<UnlistenFn> =>
+    listen<BrowserLoadErrorPayload>("browser-load-error", (event) => handler(event.payload)),
+  onBrowserNewTabRequested: (handler: (payload: BrowserNewTabPayload) => void): Promise<UnlistenFn> =>
+    listen<BrowserNewTabPayload>("browser-new-tab-requested", (event) => handler(event.payload)),
+  onBrowserFindResult: (handler: (payload: BrowserFindResultPayload) => void): Promise<UnlistenFn> =>
+    listen<BrowserFindResultPayload>("browser-find-result", (event) => handler(event.payload)),
   openExternalUrl: (url: string) => invoke<void>("open_external_url", { url }),
   getTelemetry: () => invoke<TelemetrySnapshot>("get_telemetry"),
   startContainer: (idOrName: string) =>

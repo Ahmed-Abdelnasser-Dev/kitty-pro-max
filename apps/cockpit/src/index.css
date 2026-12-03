@@ -2,6 +2,7 @@
 @import "@xterm/xterm/css/xterm.css";
 
 :root {
+  --color-bg-titlebar: #0c0c0e;
   --color-bg-canvas: #09090b;
   --color-bg-shell: #111113;
   --color-bg-surface: #18181b;
@@ -26,9 +27,11 @@
   --color-status-ok: #22c55e;
   --color-status-warn: #f59e0b;
   --color-status-danger: #ef4444;
+  --color-window-dot-rest: rgba(255, 255, 255, 0.16);
 }
 
 html.light {
+  --color-bg-titlebar: #ededf0;
   --color-bg-canvas: #ffffff;
   --color-bg-shell: #f4f4f5;
   --color-bg-surface: #ffffff;
@@ -44,6 +47,7 @@ html.light {
   --color-text-secondary: #3f3f46;
   --color-text-muted: #52525b;
   --color-accent: #2563eb;
+  --color-window-dot-rest: rgba(0, 0, 0, 0.18);
 }
 
 /* Visible keyboard focus ring meeting WCAG 2.2 focus appearance */
@@ -147,6 +151,73 @@ select:focus-visible {
     border-color 150ms ease;
 }
 
+/* Browser pane collapsible tab strip, enter motion, progress shimmer, and skeleton */
+.browser-tab-strip {
+  max-height: 44px;
+  opacity: 1;
+  overflow-y: hidden;
+  transition:
+    max-height 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.browser-tab-strip[data-open="false"] {
+  max-height: 0;
+  opacity: 0;
+  border-bottom-width: 0;
+  pointer-events: none;
+  overflow: hidden;
+}
+
+.browser-tab-enter {
+  animation: browser-tab-in 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes browser-tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.browser-progress-indeterminate {
+  background-image: linear-gradient(
+    90deg,
+    transparent 0%,
+    var(--color-accent) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: browser-progress-sweep 1.1s ease-in-out infinite;
+}
+
+@keyframes browser-progress-sweep {
+  from {
+    background-position: 200% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+
+.browser-skeleton {
+  animation: browser-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes browser-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 0.45;
+  }
+  50% {
+    opacity: 0.85;
+  }
+}
+
 .drop-zone-ghost {
   transition:
     left 120ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -179,6 +250,10 @@ select:focus-visible {
   .pane-rect-animated,
   .drop-zone-ghost,
   .drag-ghost-enter,
+  .browser-tab-strip,
+  .browser-tab-enter,
+  .browser-progress-indeterminate,
+  .browser-skeleton,
   * {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
@@ -229,4 +304,57 @@ body,
 ::-webkit-scrollbar-thumb {
   background: var(--color-border-strong);
   border-radius: 9999px;
+}
+
+.window-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--color-window-dot-rest);
+  transition:
+    background-color 140ms ease,
+    opacity 140ms ease,
+    transform 120ms ease;
+}
+
+.window-dot-glyph {
+  opacity: 0;
+  color: rgba(0, 0, 0, 0.78);
+  transition: opacity 120ms ease;
+}
+
+[data-focused="false"] .window-dot {
+  opacity: 0.6;
+}
+
+.window-controls:hover .window-dot,
+.window-controls:focus-within .window-dot {
+  opacity: 1;
+}
+
+.window-controls:hover .window-dot[data-kind="close"],
+.window-controls:focus-within .window-dot[data-kind="close"] {
+  background: #ff5f57;
+}
+
+.window-controls:hover .window-dot[data-kind="minimize"],
+.window-controls:focus-within .window-dot[data-kind="minimize"] {
+  background: #febc2e;
+}
+
+.window-controls:hover .window-dot[data-kind="maximize"],
+.window-controls:focus-within .window-dot[data-kind="maximize"] {
+  background: #28c840;
+}
+
+.window-controls:hover .window-dot-glyph,
+.window-controls:focus-within .window-dot-glyph {
+  opacity: 1;
+}
+
+button[data-window-control]:active .window-dot {
+  transform: scale(0.92);
 }

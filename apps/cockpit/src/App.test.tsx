@@ -22,6 +22,15 @@ vi.mock("./types", async (importOriginal) => {
       focusPane: vi.fn(),
       closePane: vi.fn(),
       switchWorkspace: vi.fn(),
+      browserGetState: vi.fn().mockResolvedValue({ panes: {}, history_by_workspace: {} }),
+      browserSavePaneState: vi.fn().mockResolvedValue(undefined),
+      browserShow: vi.fn().mockResolvedValue(undefined),
+      browserHide: vi.fn().mockResolvedValue(undefined),
+      onBrowserNavigated: vi.fn().mockResolvedValue(() => {}),
+      onBrowserTabMeta: vi.fn().mockResolvedValue(() => {}),
+      onBrowserLoadError: vi.fn().mockResolvedValue(() => {}),
+      onBrowserNewTabRequested: vi.fn().mockResolvedValue(() => {}),
+      onBrowserFindResult: vi.fn().mockResolvedValue(() => {}),
     },
   };
 });
@@ -254,7 +263,8 @@ describe("App dynamic layout wiring", () => {
     });
 
     // Enter Focus mode
-    await user.click(screen.getByRole("button", { name: "Layout: 50/50 Split" }));
+    const layoutBtn = await screen.findByRole("button", { name: "Layout: 50/50 Split" });
+    await user.click(layoutBtn);
     await user.click(screen.getByRole("menuitem", { name: "Focus" }));
     await waitFor(() =>
       expect(screen.getByRole("button", { name: "Layout: Focus" })).toBeInTheDocument()
@@ -563,6 +573,7 @@ describe("App dynamic layout wiring", () => {
     });
 
     // Trigger two openPane actions before either resolves
+    await screen.findByRole("button", { name: "Layout: 50/50 Split" });
     await user.click(screen.getByRole("button", { name: "New Pane" }));
     await user.click(screen.getByRole("menuitem", { name: "System & Containers" }));
     await user.click(screen.getByRole("button", { name: "New Pane" }));

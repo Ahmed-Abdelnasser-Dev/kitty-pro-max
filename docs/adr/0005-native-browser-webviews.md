@@ -12,6 +12,6 @@ This replaces the previous `<iframe>` routed through a local `curl` proxy (`web_
 - Native webviews always draw above HTML. `WebpageView` hides its webview while any `[aria-modal="true"]` dialog or `[role="menu"]` is in the DOM. New overlays must use one of these to stay visible over a Webpage Pane.
 - On Linux, Tauri packs child webviews into the window's vertical `GtkBox`, which stacks them. `browser.rs` moves the main webview and every browser webview into a `GtkOverlay` and positions children with margins.
 - Browser webviews get no IPC: the `default` capability is scoped to the `main` webview label.
-- `target=_blank` and `window.open` load in the same Pane instead of opening native popups.
+- `target=_blank` and `window.open` emit `browser-new-tab-requested` to `main` so the **Pane** opens a new tab in the same **Pane** (keyed by `(pane_id, tab_id)`) instead of opening native popups.
 - Keyboard focus inside a browser webview stays there; Cockpit shortcuts work again after clicking the Cockpit UI.
 - A browser webview lives as long as its Pane: it is hidden when the Pane unmounts (Workspace switch) and closed when the Pane or Workspace is removed.

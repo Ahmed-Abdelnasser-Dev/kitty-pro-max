@@ -1,6 +1,7 @@
 pub mod cockpit;
 pub mod external_url;
 pub mod browser;
+pub mod browser_store;
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -8,6 +9,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
+use browser_store::{BrowserStore, default_browser_state_path};
 use external_url::validate_external_url;
 use cockpit::{
     BootstrapSnapshot, CockpitManager, DirEntryItem, PaneKind, list_directory, system_tool_resolver,
@@ -196,6 +198,7 @@ fn remove_workspace(
     app: AppHandle,
     workspace_id: String,
     state: State<'_, AppState>,
+    browser_store: State<'_, Mutex<BrowserStore>>,
 ) -> Result<BootstrapSnapshot, String> {
     let pane_ids = {
         let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
@@ -204,7 +207,10 @@ fn remove_workspace(
     for pid in &pane_ids {
         state.pty.close(pid);
     }
-    browser::close_for_panes(&app, pane_ids);
+    browser::close_for_panes(&app, pane_ids.clone());
+    if let Ok(mut store) = browser_store.lock() {
+        let _ = store.prune_workspace(&workspace_id, &pane_ids);
+    }
     let mgr = state.manager.lock().map_err(|e| e.to_string())?;
     let resolver = system_tool_resolver();
     Ok(mgr.snapshot(&resolver))
@@ -276,12 +282,16 @@ fn close_pane(
     workspace_id: String,
     pane_id: String,
     state: State<'_, AppState>,
+    browser_store: State<'_, Mutex<BrowserStore>>,
 ) -> Result<BootstrapSnapshot, String> {
     state.pty.close(&pane_id);
     let mut mgr = state.manager.lock().map_err(|e| e.to_string())?;
     mgr.close_pane(&workspace_id, &pane_id)
         .map_err(|e| e.to_string())?;
-    browser::close_for_panes(&app, vec![pane_id]);
+    browser::close_for_panes(&app, vec![pane_id.clone()]);
+    if let Ok(mut store) = browser_store.lock() {
+        let _ = store.prune_pane(&pane_id);
+    }
     let resolver = system_tool_resolver();
     Ok(mgr.snapshot(&resolver))
 }
@@ -463,6 +473,7 @@ pub fn run() {
     migrate_legacy_config(&config_path);
     let store = WorkspaceConfigStore::new(config_path);
     let manager = CockpitManager::load(store).expect("loading workspaces.toml");
+    let browser_store = BrowserStore::load(default_browser_state_path(None));
     let (pty_tx, pty_rx) = mpsc::unbounded_channel();
     let pty = PtyRegistry::new(pty_tx);
     #[cfg(target_os = "linux")]
@@ -480,6 +491,7 @@ pub fn run() {
             pty,
             adapters,
         })
+        .manage(Mutex::new(browser_store))
         .setup(move |app| {
             spawn_background_loops(app.handle().clone(), pty_rx, bg_adapters);
             Ok(())
@@ -505,10 +517,24 @@ pub fn run() {
             browser::browser_show,
             browser::browser_set_bounds,
             browser::browser_hide,
+            browser::browser_hide_pane,
             browser::browser_navigate,
             browser::browser_reload,
+            browser::browser_stop,
             browser::browser_go_back,
             browser::browser_go_forward,
+            browser::browser_set_zoom,
+            browser::browser_toggle_devtools,
+            browser::browser_find,
+            browser::browser_clear_find,
+            browser::browser_probe_local,
+            browser::browser_close_tab,
+            browser_store::browser_get_state,
+            browser_store::browser_save_pane_state,
+            browser_store::browser_record_history,
+            browser_store::browser_update_history_meta,
+            browser_store::browser_delete_history_entry,
+            browser_store::browser_clear_workspace_history,
             open_external_url,
             get_telemetry,
             start_container,
