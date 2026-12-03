@@ -80,20 +80,20 @@ export function WindowBar({
   ];
 
   const handleBarMouseDown = (e: MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || e.detail > 1) {
+    if (e.button !== 0) {
       return;
     }
-    if ((e.target as HTMLElement).closest("[data-window-control]")) {
+    if (e.target instanceof Element && e.target.closest("[data-window-control]")) {
       return;
     }
-    onStartDragging();
-  };
-
-  const handleBarDoubleClick = (e: MouseEvent<HTMLDivElement>) => {
-    if ((e.target as HTMLElement).closest("[data-window-control]")) {
+    if (e.detail === 2) {
+      e.preventDefault();
+      onToggleMaximize();
       return;
     }
-    onToggleMaximize();
+    if (e.detail === 1) {
+      onStartDragging();
+    }
   };
 
   const titleText = activeWorkspace
@@ -109,9 +109,7 @@ export function WindowBar({
       role="region"
       aria-label="Window bar"
       data-focused={focused ? "true" : "false"}
-      data-tauri-drag-region
       onMouseDown={handleBarMouseDown}
-      onDoubleClick={handleBarDoubleClick}
       className="relative z-20 grid h-[30px] shrink-0 select-none grid-cols-[1fr_minmax(0,auto)_1fr] items-center gap-2 px-2.5"
       style={{
         background: "var(--color-bg-titlebar)",
@@ -143,13 +141,14 @@ export function WindowBar({
       </div>
 
       <div
-        className="pointer-events-none flex min-w-0 items-center justify-self-center gap-1.5"
+        className="flex min-w-0 items-center justify-self-center gap-1.5"
         title={fullTooltip}
       >
         <img
           src={appIconUrl}
           alt=""
           aria-hidden="true"
+          draggable={false}
           className="h-3.5 w-3.5 shrink-0 rounded-[3px]"
         />
         <span

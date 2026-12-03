@@ -73,35 +73,48 @@ describe("WindowBar", () => {
     expect(props.onStartDragging).not.toHaveBeenCalled();
   });
 
-  it("starts dragging only on primary single mouseDown and toggles maximize on strip doubleClick", () => {
-    const { props } = renderWindowBar();
-    const region = screen.getByRole("region", { name: "Window bar" });
-
-    // Right-click (button 2) and middle-click (button 1) must not drag.
-    fireEvent.mouseDown(region, { button: 2, detail: 1 });
-    fireEvent.mouseDown(region, { button: 1, detail: 1 });
-    expect(props.onStartDragging).not.toHaveBeenCalled();
-
-    // Second click of a double-click (detail 2) must not initiate drag; doubleClick toggles maximize.
-    fireEvent.mouseDown(region, { button: 0, detail: 2 });
-    expect(props.onStartDragging).not.toHaveBeenCalled();
-
-    fireEvent.mouseDown(region, { button: 0, detail: 1 });
-    expect(props.onStartDragging).toHaveBeenCalledTimes(1);
-
-    fireEvent.doubleClick(region);
-    expect(props.onToggleMaximize).toHaveBeenCalledTimes(1);
-  });
-
-  it("marks unfocused state and truncates long workspace names cleanly", () => {
+  it("does not expose data-tauri-drag-region alongside React mouse handlers and preserves center tooltip hit-testing", () => {
     const longName = "very-long-workspace-name-that-exceeds-sixty-characters-easily-here";
-    renderWindowBar({
+    const { props } = renderWindowBar({
       focused: false,
       activeWorkspace: makeWorkspace({ name: longName }),
     });
     const region = screen.getByRole("region", { name: "Window bar" });
+    expect(region).not.toHaveAttribute("data-tauri-drag-region");
     expect(region).toHaveAttribute("data-focused", "false");
+
     const titleSpan = screen.getByText(new RegExp(longName));
     expect(titleSpan.className).toContain("truncate");
+    const titleBox = titleSpan.closest("[title]")!;
+    expect(titleBox.className).not.toContain("pointer-events-none");
+
+    const img = region.querySelector("img")!;
+    expect(img).toHaveAttribute("draggable", "false");
+
+    fireEvent.mouseDown(titleSpan, { button: 0, detail: 1 });
+    expect(props.onStartDragging).toHaveBeenCalledTimes(1);
+  });
+
+  it("starts dragging on single primary mouseDown and toggles maximize once on double-click without double firing", async () => {
+    const user = userEvent.setup();
+    const { props } = renderWindowBar();
+    const region = screen.getByRole("region", { name: "Window bar" });
+
+    // Right-click (button 2) and middle-click (button 1) must not drag or maximize.
+    fireEvent.mouseDown(region, { button: 2, detail: 1 });
+    fireEvent.mouseDown(region, { button: 1, detail: 1 });
+    fireEvent.mouseDown(region, { button: 2, detail: 2 });
+    expect(props.onStartDragging).not.toHaveBeenCalled();
+    expect(props.onToggleMaximize).not.toHaveBeenCalled();
+
+    // Second click of a double-click (detail 2) toggles maximize immediately without starting drag.
+    fireEvent.mouseDown(region, { button: 0, detail: 2 });
+    expect(props.onStartDragging).not.toHaveBeenCalled();
+    expect(props.onToggleMaximize).toHaveBeenCalledTimes(1);
+
+    // Real user double-click sequence triggers drag on click 1 and maximizes once on click 2.
+    await user.dblClick(region);
+    expect(props.onStartDragging).toHaveBeenCalledTimes(1);
+    expect(props.onToggleMaximize).toHaveBeenCalledTimes(2);
   });
 });
