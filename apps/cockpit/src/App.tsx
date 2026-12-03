@@ -12,15 +12,14 @@ import {
   type TelemetrySnapshot,
 } from "./types";
 import {
-  RATIO_BP_HALF,
-  ROOT_SPLIT_PATH,
   buildPresetTree,
-  clampRatioBp,
+  defaultSplitRatioAtPath,
   equalizeTree,
   getVisualLeafOrder,
   insertPaneAuto,
   movePaneToTarget,
   normalizeTree,
+  reorderPanesByOrder,
   updateSplitRatio,
   type DropTarget,
   type LayoutPresetId,
@@ -42,7 +41,15 @@ import { CockpitCanvas } from "./components/CockpitCanvas";
 import { StatusBar } from "./components/StatusBar";
 
 const DEFAULT_VIEWPORT: ViewportSize = { width: 1200, height: 800 };
-const MISSING_LAYOUT_COMMAND_RE = /set_workspace_layout_tree.*not found|unknown command/i;
+
+function resolveNonFocusLayout(
+  workspace: DesktopWorkspace,
+  lastSplitByWorkspace: Record<string, Exclude<LayoutPreset, "focus">>
+): Exclude<LayoutPreset, "focus"> {
+  return workspace.layout === "focus"
+    ? (lastSplitByWorkspace[workspace.id] ?? "split70_30")
+    : workspace.layout;
+}
 
 function measureCanvasViewport(): ViewportSize {
   if (typeof document === "undefined") return DEFAULT_VIEWPORT;
@@ -52,63 +59,6 @@ function measureCanvasViewport(): ViewportSize {
   const width = Math.round(rect.width);
   const height = Math.round(rect.height);
   return width > 0 && height > 0 ? { width, height } : DEFAULT_VIEWPORT;
-}
-
-function reorderPanesByOrder(panes: DesktopPane[], paneOrder: string[]): DesktopPane[] {
-  const byId = new Map(panes.map((pane) => [pane.id, pane]));
-  const ordered: DesktopPane[] = [];
-  const seen = new Set<string>();
-  for (const id of paneOrder) {
-    const pane = byId.get(id);
-    if (pane && !seen.has(id)) {
-      seen.add(id);
-      ordered.push(pane);
-    }
-  }
-  for (const pane of panes) {
-    if (!seen.has(pane.id)) {
-      ordered.push(pane);
-    }
-  }
-  return ordered;
-}
-
-function countLeaves(node: LayoutNode): number {
-  if (node.type === "leaf") return 1;
-  return countLeaves(node.first) + countLeaves(node.second);
-}
-
-function findSplitNode(
-  node: LayoutNode,
-  targetPath: string,
-  currentPath = ROOT_SPLIT_PATH
-): Extract<LayoutNode, { type: "split" }> | null {
-  if (node.type === "leaf") return null;
-  if (currentPath === targetPath) return node;
-  if (!targetPath.startsWith(`${currentPath}.`)) return null;
-  return (
-    findSplitNode(node.first, targetPath, `${currentPath}.first`) ??
-    findSplitNode(node.second, targetPath, `${currentPath}.second`)
-  );
-}
-
-function defaultSplitRatioAtPath(
-  tree: LayoutNode,
-  splitPath: string,
-  layout: LayoutPreset
-): number {
-  const splitNode = findSplitNode(tree, splitPath);
-  if (!splitNode) return RATIO_BP_HALF;
-  if (
-    splitPath === ROOT_SPLIT_PATH &&
-    layout === "split70_30" &&
-    splitNode.first.type === "leaf"
-  ) {
-    return 700;
-  }
-  const leftLeaves = countLeaves(splitNode.first);
-  const rightLeaves = countLeaves(splitNode.second);
-  return clampRatioBp(Math.round((leftLeaves * 1000) / (leftLeaves + rightLeaves)));
 }
 
 function mergeSnapshotPreservingTrees(
@@ -231,10 +181,7 @@ export function App() {
 
   const activeLayoutTree = useMemo(() => {
     if (!activeWs || activeWs.panes.length === 0) return null;
-    const fallbackLayout =
-      activeWs.layout === "focus"
-        ? (lastSplitLayoutRef.current[activeWs.id] ?? "split70_30")
-        : activeWs.layout;
+    const fallbackLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
     return normalizeTree(
       activeWs.layout_tree,
       activeWs.panes.map((p) => p.id),
@@ -272,9 +219,7 @@ export function App() {
           }
         })
         .catch((e) => {
-          if (!MISSING_LAYOUT_COMMAND_RE.test(String(e))) {
-            setErrorBanner(String(e));
-          }
+          setErrorBanner(String(e));
         });
     },
     [commitSnap]
@@ -526,10 +471,7 @@ export function App() {
   const handleEqualizeLayout = useCallback(() => {
     if (!activeWs) return;
     const nextTree = activeLayoutTree ? equalizeTree(activeLayoutTree) : null;
-    const nextLayout =
-      activeWs.layout === "focus"
-        ? (lastSplitLayoutRef.current[activeWs.id] ?? "split70_30")
-        : activeWs.layout;
+    const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
     const paneOrder = getVisualLeafOrder(nextTree, activeWs.panes);
     commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree, { paneOrder });
   }, [activeWs, activeLayoutTree, commitWorkspaceLayoutState]);
@@ -537,7 +479,7 @@ export function App() {
   const handleToggleFocus = useCallback(() => {
     if (!activeWs) return;
     if (activeWs.layout === "focus") {
-      const nextLayout = lastSplitLayoutRef.current[activeWs.id] ?? "split70_30";
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
       commitWorkspaceLayoutState(activeWs.id, nextLayout, activeLayoutTree);
     } else {
       lastSplitLayoutRef.current[activeWs.id] = activeWs.layout;
@@ -549,10 +491,7 @@ export function App() {
     (splitPath: string, ratioBp: number) => {
       if (!activeWs || !activeLayoutTree) return;
       const nextTree = updateSplitRatio(activeLayoutTree, splitPath, ratioBp);
-      const nextLayout =
-        activeWs.layout === "focus"
-          ? (lastSplitLayoutRef.current[activeWs.id] ?? "split70_30")
-          : activeWs.layout;
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
       commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree, { debounce: true });
     },
     [activeWs, activeLayoutTree, commitWorkspaceLayoutState]
@@ -561,10 +500,7 @@ export function App() {
   const handleResetSplitRatio = useCallback(
     (splitPath: string) => {
       if (!activeWs || !activeLayoutTree) return;
-      const nextLayout =
-        activeWs.layout === "focus"
-          ? (lastSplitLayoutRef.current[activeWs.id] ?? "split70_30")
-          : activeWs.layout;
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
       const defaultRatio = defaultSplitRatioAtPath(activeLayoutTree, splitPath, nextLayout);
       const nextTree = updateSplitRatio(activeLayoutTree, splitPath, defaultRatio);
       commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree);
@@ -582,10 +518,7 @@ export function App() {
         activeWs.panes.length
       );
       const paneOrder = getVisualLeafOrder(nextTree, activeWs.panes);
-      const nextLayout =
-        activeWs.layout === "focus"
-          ? (lastSplitLayoutRef.current[activeWs.id] ?? "split70_30")
-          : activeWs.layout;
+      const nextLayout = resolveNonFocusLayout(activeWs, lastSplitLayoutRef.current);
       commitWorkspaceLayoutState(activeWs.id, nextLayout, nextTree, { paneOrder });
     },
     [activeWs, activeLayoutTree, commitWorkspaceLayoutState]

@@ -14,8 +14,8 @@ pub use adapters::{
 };
 pub use domain::{
     CockpitOsWindow, DockEdge, DockSize, ForegroundProcess, KittyError, LaunchDockRequest,
-    LaunchPaneRequest, LaunchWorkspaceRequest, LayoutPreset, Pane, PaneRole, PaneSnapshot,
-    SplitLocation, Workspace, WorkspaceSnapshot,
+    LaunchPaneRequest, LaunchWorkspaceRequest, LayoutNode, LayoutPreset, Pane, PaneRole,
+    PaneSnapshot, SplitAxis, SplitLocation, Workspace, WorkspaceSnapshot,
 };
 pub use fake_kitty::FakeKittyPort;
 pub use ipc::{

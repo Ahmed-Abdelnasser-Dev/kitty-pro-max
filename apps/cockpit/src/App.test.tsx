@@ -451,16 +451,7 @@ describe("App dynamic layout wiring", () => {
       screen.getByRole("button", { name: "Switch workspace: Workspace Two" })
     ).toBeInTheDocument();
 
-    // Missing-command error from un-rebuilt Rust backend is ignored quietly
-    vi.mocked(api.setWorkspaceLayoutTree).mockRejectedValueOnce(
-      new Error("Command set_workspace_layout_tree not found")
-    );
-    await user.click(screen.getByRole("button", { name: /Layout:/i }));
-    await user.click(screen.getByRole("menuitem", { name: "Columns" }));
-    await waitFor(() => expect(api.setWorkspaceLayoutTree).toHaveBeenCalledTimes(2));
-    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-
-    // Real IPC errors still surface an error banner
+    // Real IPC errors surface an error banner
     vi.mocked(api.setWorkspaceLayoutTree).mockRejectedValueOnce(new Error("Disk full"));
     await user.click(screen.getByRole("button", { name: /Layout:/i }));
     await user.click(screen.getByRole("menuitem", { name: "Rows" }));

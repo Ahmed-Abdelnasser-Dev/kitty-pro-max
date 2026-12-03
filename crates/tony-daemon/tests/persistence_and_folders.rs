@@ -1,7 +1,7 @@
 use std::fs;
 use std::path::PathBuf;
 
-use tony_core::{LayoutPreset, Pane, PaneRole, Workspace};
+use tony_core::{LayoutNode, LayoutPreset, Pane, PaneRole, SplitAxis, Workspace};
 use tony_daemon::folders::{derive_workspace_name, discover_folder_suggestions, expand_tilde};
 use tony_daemon::persistence::{
     WorkspaceConfigStore, default_workspaces_config_path,
@@ -26,6 +26,7 @@ fn workspaces_toml_round_trips_workspaces_panes_and_active_id() {
             root_dir: PathBuf::from("/home/user/Programming/tony-the-cat"),
             kitty_tab_id: Some(42),
             layout: LayoutPreset::Split70_30,
+            layout_tree: None,
             panes: vec![
                 Pane {
                     id: "pane-1".into(),
@@ -49,6 +50,7 @@ fn workspaces_toml_round_trips_workspaces_panes_and_active_id() {
             root_dir: PathBuf::from("/home/user/Projects/Fake MC Studio"),
             kitty_tab_id: Some(43),
             layout: LayoutPreset::Focus,
+            layout_tree: None,
             panes: vec![Pane {
                 id: "pane-3".into(),
                 title: "Shell".into(),
@@ -133,4 +135,85 @@ fn discovers_folder_suggestions_from_seed_roots_and_derives_basenames() {
             .join("tony-the-cat")
             .join("workspaces.toml")
     );
+}
+
+#[test]
+fn legacy_workspaces_toml_loads_none_and_nested_layout_tree_round_trips() {
+    let temp = TempDir::new().expect("tempdir");
+    let config_path = temp.path().join("workspaces.toml");
+    let store = WorkspaceConfigStore::new(&config_path);
+
+    let legacy_toml = r#"
+active_workspace_id = "ws-1"
+
+[[workspaces]]
+id = "ws-1"
+name = "legacy"
+root_dir = "/tmp/legacy"
+layout = "split70_30"
+
+[[workspaces.panes]]
+id = "pane-1"
+title = "Shell"
+role = "shell"
+"#;
+    fs::write(&config_path, legacy_toml).expect("write legacy toml");
+    let loaded_legacy = store.load().expect("load legacy toml");
+    assert_eq!(loaded_legacy.workspaces.len(), 1);
+    assert_eq!(loaded_legacy.workspaces[0].layout_tree, None);
+
+    let tree = LayoutNode::Split {
+        axis: SplitAxis::Col,
+        ratio_bp: 620,
+        first: Box::new(LayoutNode::Leaf {
+            pane_id: "pane-1".into(),
+        }),
+        second: Box::new(LayoutNode::Split {
+            axis: SplitAxis::Row,
+            ratio_bp: 340,
+            first: Box::new(LayoutNode::Leaf {
+                pane_id: "pane-2".into(),
+            }),
+            second: Box::new(LayoutNode::Leaf {
+                pane_id: "pane-3".into(),
+            }),
+        }),
+    };
+    let workspaces = vec![Workspace {
+        id: "ws-1".into(),
+        name: "nested".into(),
+        root_dir: PathBuf::from("/tmp/nested"),
+        kitty_tab_id: None,
+        layout: LayoutPreset::Split50_50,
+        layout_tree: Some(tree.clone()),
+        panes: vec![
+            Pane {
+                id: "pane-1".into(),
+                title: "Shell".into(),
+                role: PaneRole::Shell,
+                kitty_window_id: None,
+                cwd: None,
+            },
+            Pane {
+                id: "pane-2".into(),
+                title: "Files".into(),
+                role: PaneRole::Custom("files".into()),
+                kitty_window_id: None,
+                cwd: None,
+            },
+            Pane {
+                id: "pane-3".into(),
+                title: "System".into(),
+                role: PaneRole::Resources,
+                kitty_window_id: None,
+                cwd: None,
+            },
+        ],
+    }];
+
+    store
+        .save(&workspaces, Some("ws-1"))
+        .expect("save nested layout_tree");
+    let reloaded = store.load().expect("reload nested layout_tree");
+    assert_eq!(reloaded.workspaces[0].layout_tree, Some(tree));
 }

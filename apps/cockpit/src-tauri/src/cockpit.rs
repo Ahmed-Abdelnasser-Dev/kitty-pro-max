@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use tony_core::{
-    FolderSuggestion, LayoutPreset, Pane, PaneRole, SystemToolResolver, ToolResolver, Workspace,
+    FolderSuggestion, LayoutNode, LayoutPreset, Pane, PaneRole, SystemToolResolver, ToolResolver,
+    Workspace,
 };
 use tony_daemon::folders::{
     default_seed_roots, derive_workspace_name, discover_folder_suggestions, expand_tilde,
@@ -131,6 +133,8 @@ pub struct DesktopWorkspace {
     pub root_dir: PathBuf,
     pub git_branch: Option<String>,
     pub layout: LayoutPreset,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout_tree: Option<LayoutNode>,
     pub focused_pane_id: Option<String>,
     pub panes: Vec<DesktopPane>,
 }
@@ -164,6 +168,7 @@ pub struct CockpitManager {
     store: WorkspaceConfigStore,
     workspaces: Vec<DesktopWorkspace>,
     active_workspace_id: Option<String>,
+    last_split_layout: HashMap<String, LayoutPreset>,
     next_id: u64,
 }
 
@@ -195,6 +200,7 @@ impl CockpitManager {
                     root_dir: ws.root_dir,
                     git_branch,
                     layout: ws.layout,
+                    layout_tree: ws.layout_tree.map(LayoutNode::normalized),
                     focused_pane_id,
                     panes,
                 }
@@ -224,6 +230,7 @@ impl CockpitManager {
                 root_dir: fallback_dir.clone(),
                 git_branch: branch,
                 layout: LayoutPreset::Split70_30,
+                layout_tree: None,
                 focused_pane_id: Some(pane_id.clone()),
                 panes: vec![DesktopPane {
                     id: pane_id,
@@ -241,10 +248,17 @@ impl CockpitManager {
             .filter(|id| workspaces.iter().any(|w| &w.id == id))
             .or_else(|| workspaces.first().map(|w| w.id.clone()));
 
+        let last_split_layout = workspaces
+            .iter()
+            .filter(|w| w.layout != LayoutPreset::Focus)
+            .map(|w| (w.id.clone(), w.layout))
+            .collect();
+
         let manager = Self {
             store,
             workspaces,
             active_workspace_id,
+            last_split_layout,
             next_id,
         };
         manager.persist()?;
@@ -266,6 +280,7 @@ impl CockpitManager {
                 root_dir: ws.root_dir.clone(),
                 kitty_tab_id: None,
                 layout: ws.layout,
+                layout_tree: ws.layout_tree.clone(),
                 panes: ws
                     .panes
                     .iter()
@@ -324,6 +339,7 @@ impl CockpitManager {
             root_dir: expanded.clone(),
             git_branch: branch,
             layout: LayoutPreset::Split70_30,
+            layout_tree: None,
             focused_pane_id: Some(pane_id.clone()),
             panes: vec![DesktopPane {
                 id: pane_id,
@@ -335,6 +351,8 @@ impl CockpitManager {
             }],
         };
         self.workspaces.push(ws.clone());
+        self.last_split_layout
+            .insert(ws_id.clone(), LayoutPreset::Split70_30);
         self.active_workspace_id = Some(ws_id);
         self.persist()?;
         Ok(ws)
@@ -369,6 +387,7 @@ impl CockpitManager {
             anyhow::bail!("workspace not found: {workspace_id}");
         };
         let removed = self.workspaces.remove(idx);
+        self.last_split_layout.remove(workspace_id);
         let pane_ids: Vec<String> = removed.panes.into_iter().map(|p| p.id).collect();
         if self.active_workspace_id.as_deref() == Some(workspace_id) {
             self.active_workspace_id = self.workspaces.first().map(|w| w.id.clone());
@@ -386,6 +405,30 @@ impl CockpitManager {
             anyhow::bail!("workspace not found: {workspace_id}");
         };
         ws.layout = layout;
+        if layout != LayoutPreset::Focus {
+            self.last_split_layout.insert(workspace_id.to_string(), layout);
+        }
+        self.persist()
+    }
+
+    pub fn set_layout_tree(
+        &mut self,
+        workspace_id: &str,
+        layout: LayoutPreset,
+        layout_tree: Option<LayoutNode>,
+        pane_order: Option<Vec<String>>,
+    ) -> anyhow::Result<()> {
+        let Some(ws) = self.workspaces.iter_mut().find(|w| w.id == workspace_id) else {
+            anyhow::bail!("workspace not found: {workspace_id}");
+        };
+        ws.layout = layout;
+        if layout != LayoutPreset::Focus {
+            self.last_split_layout.insert(workspace_id.to_string(), layout);
+        }
+        ws.layout_tree = layout_tree.map(LayoutNode::normalized);
+        if let Some(order) = pane_order {
+            reorder_panes(&mut ws.panes, &order);
+        }
         self.persist()
     }
 
@@ -464,6 +507,13 @@ impl CockpitManager {
         };
         ws.panes.push(pane.clone());
         ws.focused_pane_id = Some(pane_id);
+        if ws.layout == LayoutPreset::Focus {
+            ws.layout = self
+                .last_split_layout
+                .get(workspace_id)
+                .copied()
+                .unwrap_or(LayoutPreset::Split70_30);
+        }
         self.persist()?;
         Ok((pane, true))
     }
@@ -485,6 +535,10 @@ impl CockpitManager {
             anyhow::bail!("workspace not found: {workspace_id}");
         };
         ws.panes.retain(|p| p.id != pane_id);
+        ws.layout_tree = ws
+            .layout_tree
+            .take()
+            .and_then(|tree| prune_pane_from_tree(tree, pane_id));
         if ws.focused_pane_id.as_deref() == Some(pane_id) {
             ws.focused_pane_id = ws.panes.first().map(|p| p.id.clone());
         }
@@ -530,6 +584,9 @@ impl CockpitManager {
         };
         if src_idx != dst_idx {
             ws.panes.swap(src_idx, dst_idx);
+            if let Some(ref mut tree) = ws.layout_tree {
+                swap_panes_in_tree(tree, source_pane_id, target_pane_id);
+            }
             self.persist()?;
         }
         Ok(())
@@ -791,6 +848,59 @@ fn default_workspace_dir() -> PathBuf {
 
 fn parse_seq_id(id: &str) -> Option<u64> {
     id.rsplit('-').next()?.parse().ok()
+}
+
+fn reorder_panes(panes: &mut Vec<DesktopPane>, order: &[String]) {
+    let mut remaining = std::mem::take(panes);
+    let mut reordered = Vec::with_capacity(remaining.len());
+    for id in order {
+        if let Some(pos) = remaining.iter().position(|p| p.id == *id) {
+            reordered.push(remaining.remove(pos));
+        }
+    }
+    reordered.extend(remaining);
+    *panes = reordered;
+}
+
+fn prune_pane_from_tree(node: LayoutNode, pane_id: &str) -> Option<LayoutNode> {
+    match node {
+        LayoutNode::Leaf { pane_id: id } => (id != pane_id).then_some(LayoutNode::Leaf { pane_id: id }),
+        LayoutNode::Split {
+            axis,
+            ratio_bp,
+            first,
+            second,
+        } => {
+            let left = prune_pane_from_tree(*first, pane_id);
+            let right = prune_pane_from_tree(*second, pane_id);
+            match (left, right) {
+                (Some(a), Some(b)) => Some(LayoutNode::Split {
+                    axis,
+                    ratio_bp,
+                    first: Box::new(a),
+                    second: Box::new(b),
+                }),
+                (Some(child), None) | (None, Some(child)) => Some(child),
+                (None, None) => None,
+            }
+        }
+    }
+}
+
+fn swap_panes_in_tree(node: &mut LayoutNode, a: &str, b: &str) {
+    match node {
+        LayoutNode::Leaf { pane_id } => {
+            if pane_id == a {
+                *pane_id = b.to_string();
+            } else if pane_id == b {
+                *pane_id = a.to_string();
+            }
+        }
+        LayoutNode::Split { first, second, .. } => {
+            swap_panes_in_tree(first, a, b);
+            swap_panes_in_tree(second, a, b);
+        }
+    }
 }
 
 #[must_use]

@@ -462,8 +462,24 @@ export function CockpitCanvas({
   };
 
   const isFocusMode = visiblePanes.length === 1 && workspace?.layout === "focus";
+  const prevCanvasContextRef = useRef<{
+    workspaceId: string | undefined;
+    isFocusMode: boolean;
+  }>({
+    workspaceId: workspace?.id,
+    isFocusMode,
+  });
 
   useEffect(() => {
+    const prev = prevCanvasContextRef.current;
+    prevCanvasContextRef.current = { workspaceId: workspace?.id, isFocusMode };
+    const switchedWorkspace =
+      prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
+    const toggledFocus =
+      prev.workspaceId === workspace?.id && prev.isFocusMode !== isFocusMode;
+    if (!switchedWorkspace && !toggledFocus) {
+      return;
+    }
     activeDividerRef.current = null;
     dragRef.current = null;
     setActiveDividerPath(null);

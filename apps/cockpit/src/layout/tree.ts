@@ -374,3 +374,65 @@ export function equalizeTree(tree: LayoutNode): LayoutNode {
 
   return walk(tree).node;
 }
+
+/** Reorders `panes` according to `paneOrder`, keeping any omitted panes in relative order. */
+export function reorderPanesByOrder<T extends { id: string }>(
+  panes: T[],
+  paneOrder: string[]
+): T[] {
+  const byId = new Map(panes.map((pane) => [pane.id, pane]));
+  const ordered: T[] = [];
+  const seen = new Set<string>();
+  for (const id of paneOrder) {
+    const pane = byId.get(id);
+    if (pane && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(pane);
+    }
+  }
+  for (const pane of panes) {
+    if (!seen.has(pane.id)) {
+      ordered.push(pane);
+    }
+  }
+  return ordered;
+}
+
+function countLeaves(node: LayoutNode): number {
+  if (node.type === "leaf") return 1;
+  return countLeaves(node.first) + countLeaves(node.second);
+}
+
+function findSplitNode(
+  node: LayoutNode,
+  targetPath: string,
+  currentPath = ROOT_SPLIT_PATH
+): Extract<LayoutNode, { type: "split" }> | null {
+  if (node.type === "leaf") return null;
+  if (currentPath === targetPath) return node;
+  if (!targetPath.startsWith(`${currentPath}.`)) return null;
+  return (
+    findSplitNode(node.first, targetPath, `${currentPath}.first`) ??
+    findSplitNode(node.second, targetPath, `${currentPath}.second`)
+  );
+}
+
+/** Computes the default reset ratio (in basis points) for a split node path. */
+export function defaultSplitRatioAtPath(
+  tree: LayoutNode,
+  splitPath: string,
+  layout: LayoutPreset
+): number {
+  const splitNode = findSplitNode(tree, splitPath);
+  if (!splitNode) return RATIO_BP_HALF;
+  if (
+    splitPath === ROOT_SPLIT_PATH &&
+    layout === "split70_30" &&
+    splitNode.first.type === "leaf"
+  ) {
+    return 700;
+  }
+  const leftLeaves = countLeaves(splitNode.first);
+  const rightLeaves = countLeaves(splitNode.second);
+  return clampRatioBp(Math.round((leftLeaves * 1000) / (leftLeaves + rightLeaves)));
+}
