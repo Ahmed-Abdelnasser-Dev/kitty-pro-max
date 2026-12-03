@@ -41,6 +41,10 @@ describe("WindowBar", () => {
       "Minimize window",
       "Maximize window",
     ]);
+    for (const btn of buttons) {
+      expect(btn.className).toContain("h-[24px]");
+      expect(btn.className).toContain("w-[24px]");
+    }
     expect(region).toHaveTextContent("Tony The Cat");
     expect(region).toHaveTextContent("tony-the-cat");
     const img = region.querySelector("img");

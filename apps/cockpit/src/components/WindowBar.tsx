@@ -131,7 +131,7 @@ export function WindowBar({
             aria-label={label}
             title={label}
             onClick={onClick}
-            className="flex h-6 w-6 items-center justify-center rounded-full"
+            className="flex h-[24px] w-[24px] items-center justify-center rounded-full"
           >
             <span className="window-dot" data-kind={kind}>
               <ControlGlyph kind={kind} maximized={maximized} />
@@ -149,7 +149,7 @@ export function WindowBar({
           alt=""
           aria-hidden="true"
           draggable={false}
-          className="h-3.5 w-3.5 shrink-0 rounded-[3px]"
+          className="h-[14px] w-[14px] shrink-0 rounded-[3px]"
         />
         <span
           className="truncate text-[11.5px] font-medium"
