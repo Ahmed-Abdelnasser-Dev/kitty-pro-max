@@ -1164,8 +1164,9 @@ mod linux_hooks {
     };
 
     use super::{
-        BrowserFindResultPayload, BrowserLoadErrorPayload, BrowserNavPayload, FIND_RESULT_EVENT,
-        LOAD_ERROR_EVENT, NAV_EVENT, NavCaps, classify_error_code, handle_web_message,
+        BrowserFindResultPayload, BrowserLoadErrorPayload, BrowserNavPayload, ErrorCategory,
+        FIND_RESULT_EVENT, LOAD_ERROR_EVENT, NAV_EVENT, NavCaps, classify_error_code,
+        handle_web_message,
     };
 
     pub fn attach<R: Runtime>(
