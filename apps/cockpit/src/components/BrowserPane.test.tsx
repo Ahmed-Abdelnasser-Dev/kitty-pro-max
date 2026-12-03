@@ -925,4 +925,29 @@ describe("BrowserPane", () => {
     expect(screen.getByRole("button", { name: "Zoom out" })).toHaveFocus();
     expect(screen.queryByRole("menu", { name: /history/i })).not.toBeInTheDocument();
   });
+
+  it("hides native browser and displays Adjusting layout placeholder when data-layout-interacting is active", async () => {
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-layout-interacting", "true");
+    document.body.appendChild(wrapper);
+    try {
+      render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+      await waitFor(() => expect(screen.getByText("Adjusting layout...")).toBeInTheDocument());
+      expect(api.browserShow).not.toHaveBeenCalled();
+    } finally {
+      wrapper.remove();
+    }
+  });
+
+  it("clears the address bar when clicking Clear URL while editing", async () => {
+    const user = userEvent.setup();
+    render(<WebpageView workspaceId="ws-1" paneId="pane-1" initialUrl="http://localhost:5173" />);
+    await waitFor(() => expect(api.browserShow).toHaveBeenCalledTimes(1));
+
+    const urlInput = screen.getByRole("textbox", { name: "Page URL" });
+    await user.click(urlInput);
+    const clearBtn = await screen.findByRole("button", { name: "Clear URL" });
+    await user.click(clearBtn);
+    expect(urlInput).toHaveValue("");
+  });
 });

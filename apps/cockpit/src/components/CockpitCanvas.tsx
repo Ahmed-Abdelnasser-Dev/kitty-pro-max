@@ -87,6 +87,22 @@ export function CockpitCanvas({
   );
 
   useEffect(() => {
+    const activePaneIds = new Set((workspace?.panes ?? []).map((p) => p.id));
+    setWebpageMetaByPaneId((prev) => {
+      let changed = false;
+      const next: typeof prev = {};
+      for (const [id, meta] of Object.entries(prev)) {
+        if (activePaneIds.has(id)) {
+          next[id] = meta;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [workspace?.panes]);
+
+  useEffect(() => {
     if (!dragging) return;
     const onMove = (e: MouseEvent) => {
       if (!canvasRef.current) return;
@@ -399,7 +415,7 @@ function PaneHeaderIcon({
       <img
         src={faviconUrl}
         alt=""
-        className="h-3.5 w-3.5 shrink-0 rounded-[2px] object-contain"
+        className="h-3.5 w-3.5 shrink-0 rounded-[2px] object-contain transition-opacity duration-150"
         onError={() => setImgFailed(true)}
       />
     );

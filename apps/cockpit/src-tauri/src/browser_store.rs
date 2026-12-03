@@ -79,6 +79,14 @@ pub fn default_browser_state_path(xdg_config_override: Option<&Path>) -> PathBuf
     base.join("tony-the-cat").join("browser-state.json")
 }
 
+const MAX_HTTP_FAVICON_BYTES: usize = 2048;
+
+fn is_http_url(raw: &str) -> bool {
+    Url::parse(raw.trim())
+        .map(|u| matches!(u.scheme(), "http" | "https"))
+        .unwrap_or(false)
+}
+
 /// Validates a favicon URL, allowing only `http://`, `https://`, and bounded `data:image/` URLs.
 #[must_use]
 pub fn sanitize_favicon_url(raw: &str) -> Option<String> {
@@ -89,7 +97,13 @@ pub fn sanitize_favicon_url(raw: &str) -> Option<String> {
 
     let parsed = Url::parse(trimmed).ok()?;
     match parsed.scheme() {
-        "http" | "https" => Some(parsed.as_str().to_string()),
+        "http" | "https" => {
+            let normalized = parsed.as_str();
+            if normalized.len() > MAX_HTTP_FAVICON_BYTES {
+                return None;
+            }
+            Some(normalized.to_string())
+        }
         "data" => {
             if trimmed.len() > MAX_DATA_FAVICON_BYTES {
                 return None;
@@ -206,6 +220,7 @@ impl BrowserStore {
             return Err("pane_id cannot be empty".into());
         }
         for tab in &mut pane_state.tabs {
+            tab.url = tab.url.take().filter(|u| is_http_url(u));
             tab.favicon_url = tab.favicon_url.as_deref().and_then(sanitize_favicon_url);
         }
         self.state.panes.insert(pane_id, pane_state);
@@ -253,6 +268,9 @@ impl BrowserStore {
         }
         if clean_query.is_empty() || clean_resolved.is_empty() {
             return Err("history query_or_url and resolved_url cannot be empty".into());
+        }
+        if !is_http_url(&clean_resolved) {
+            return Err("resolved_url must use http:// or https://".into());
         }
 
         let clean_favicon = favicon_url.as_deref().and_then(sanitize_favicon_url);

@@ -1250,9 +1250,7 @@ mod linux_hooks {
         let lf_tab = tab_id.clone();
         let lf_caps = Arc::clone(&caps);
         inner.connect_load_failed(move |wv, _event, failing_uri, error| {
-            // `webkit-network-error-quark` code 302 is `WEBKIT_NETWORK_ERROR_CANCELLED`,
-            // triggered when the user clicks Stop or supersedes a load.
-            if error.domain().as_str() == "webkit-network-error-quark" && error.code() == 302 {
+            if error.matches(webkit2gtk::NetworkError::Cancelled) {
                 let can_back = wv.can_go_back();
                 let can_fwd = wv.can_go_forward();
                 lf_caps.finish(can_back, can_fwd);
@@ -1276,8 +1274,22 @@ mod linux_hooks {
                 return true;
             }
             let message = error.message().to_string();
-            let category = classify_error_code(&message);
-            let code = format!("{}:{}", error.domain().as_str(), error.code());
+            let network_kind = error.kind::<webkit2gtk::NetworkError>();
+            let code = match network_kind {
+                Some(kind) => format!("{}:{kind:?}", error.domain().as_str()),
+                None => error.domain().as_str().to_string(),
+            };
+            let category = match network_kind {
+                Some(webkit2gtk::NetworkError::Transport) => {
+                    let from_msg = classify_error_code(&message);
+                    if from_msg == ErrorCategory::Unknown {
+                        ErrorCategory::ConnectionRefused
+                    } else {
+                        from_msg
+                    }
+                }
+                _ => classify_error_code(&format!("{code} {message}")),
+            };
             lf_caps.failed.store(true, Ordering::Relaxed);
             lf_caps.loading.store(false, Ordering::Relaxed);
             let _ = lf_app.emit_to(

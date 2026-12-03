@@ -8,7 +8,7 @@ const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//;
 const BLOCKED_OPAQUE_SCHEME_RE =
   /^(?:javascript|data|vbscript|file|about|blob|mailto|tel|sms|chrome|edge|view-source):/i;
 const LOCAL_HOST_RE =
-  /^(?:\[::1\]|localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0)(?::\d+)?$/i;
+  /^(?:\[::1\]|(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?\.)*localhost|127\.\d{1,3}\.\d{1,3}\.\d{1,3}|0\.0\.0\.0)(?::\d+)?$/i;
 const HOST_PORT_RE = /^(?:\[[^\]]+\]|[a-zA-Z0-9.-]+):\d+$/;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/;
 const DOMAIN_RE =

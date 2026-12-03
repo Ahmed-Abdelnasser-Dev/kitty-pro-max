@@ -9,6 +9,12 @@ describe("parseBrowserInput", () => {
       displayInput: "http://localhost:5173",
       url: "http://localhost:5173",
     });
+    expect(parseBrowserInput("app.localhost")).toEqual({
+      ok: true,
+      kind: "url",
+      displayInput: "http://app.localhost",
+      url: "http://app.localhost",
+    });
 
     expect(parseBrowserInput("127.0.0.1:3000")).toEqual({
       ok: true,

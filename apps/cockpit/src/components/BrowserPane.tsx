@@ -36,7 +36,8 @@ import { BrowserErrorCard, type BrowserErrorInfo } from "./BrowserErrorCard";
 import { BrowserHistoryMenu, filterHistoryEntries } from "./BrowserHistoryMenu";
 
 /** Native webviews draw above all HTML, so hide them while these are open. */
-const COVERING_OVERLAY_SELECTOR = '[aria-modal="true"], [role="menu"]';
+const OVERLAY_SELECTOR = '[aria-modal="true"], [role="menu"]';
+const LAYOUT_INTERACTING_SELECTOR = '[data-layout-interacting="true"]';
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
@@ -259,6 +260,8 @@ export function WebpageView({
   const [historyEntries, setHistoryEntries] = useState<BrowserHistoryEntry[]>([]);
 
   const [urlInput, setUrlInput] = useState<string>(initialTab.url ?? "");
+  const [addressFocused, setAddressFocused] = useState(false);
+  const [coveringKind, setCoveringKind] = useState<"layout" | "overlay" | null>(null);
   const [urlError, setUrlError] = useState<string | null>(null);
   const [commandError, setCommandError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -479,7 +482,9 @@ export function WebpageView({
               canGoForward: payload.can_go_forward,
               error: payload.loading ? null : cur.error,
               hasCommittedFirstPaint:
-                cur.hasCommittedFirstPaint || (!payload.loading && cur.error === null) || payload.progress > 0,
+                cur.hasCommittedFirstPaint ||
+                (!payload.loading && cur.error === null) ||
+                payload.progress >= 0.9,
             },
           };
         });
@@ -697,6 +702,7 @@ export function WebpageView({
     let disposed = false;
     let shown = false;
     let lastKey = "";
+    let lastCoveringKind: "layout" | "overlay" | null = null;
 
     const handleVisibilityError = (err: unknown) => {
       if (!disposed) setCommandError(String(err));
@@ -705,7 +711,18 @@ export function WebpageView({
     const syncVisibility = () => {
       if (disposed || !hydrated || closedTabsRef.current.has(tabId)) return;
       const r = host.getBoundingClientRect();
-      const covered = document.querySelector(COVERING_OVERLAY_SELECTOR) !== null;
+      const layoutInteracting = document.querySelector(LAYOUT_INTERACTING_SELECTOR) !== null;
+      const overlayCovered = document.querySelector(OVERLAY_SELECTOR) !== null;
+      const nextCoveringKind: "layout" | "overlay" | null = layoutInteracting
+        ? "layout"
+        : overlayCovered
+          ? "overlay"
+          : null;
+      if (nextCoveringKind !== lastCoveringKind) {
+        lastCoveringKind = nextCoveringKind;
+        setCoveringKind(nextCoveringKind);
+      }
+      const covered = nextCoveringKind !== null;
       const targetUrl = activeUrlRef.current;
       const hasErr = activeErrorRef.current !== null;
       const visible = targetUrl !== null && !hasErr && !covered && r.width >= 2 && r.height >= 2;
@@ -1406,6 +1423,7 @@ export function WebpageView({
           ref={addressBoxRef}
           onBlur={(e) => {
             if (!addressBoxRef.current?.contains(e.relatedTarget as Node | null)) {
+              setAddressFocused(false);
               setHistoryOpen(false);
               setHistorySelectedIndex(-1);
             }
@@ -1429,7 +1447,7 @@ export function WebpageView({
             >
               <span
                 aria-hidden="true"
-                className="h-1.5 w-1.5 rounded-full"
+                className="h-1.5 w-1.5 rounded-full animate-pulse"
                 style={{ background: "var(--color-status-ok)" }}
               />
               LOCAL
@@ -1467,6 +1485,7 @@ export function WebpageView({
             value={urlInput}
             onFocus={(e) => {
               e.currentTarget.select();
+              setAddressFocused(true);
               setHistoryFilterActive(false);
               setHistorySelectedIndex(-1);
               setHistoryOpen(true);
@@ -1516,6 +1535,28 @@ export function WebpageView({
             className="min-w-0 flex-1 bg-transparent text-[12px] outline-none select-text"
             style={{ color: "var(--color-text-primary)" }}
           />
+
+          {addressFocused && urlInput.length > 0 && (
+            <button
+              type="button"
+              tabIndex={-1}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                setUrlInput("");
+                setUrlError(null);
+                setHistoryFilterActive(false);
+                setHistorySelectedIndex(-1);
+                setHistoryOpen(true);
+                inputRef.current?.focus();
+              }}
+              aria-label="Clear URL"
+              title="Clear URL"
+              className="flex h-[20px] w-[20px] shrink-0 items-center justify-center rounded-[4px] transition-colors hover:bg-[var(--color-bg-hover)]"
+              style={{ color: "var(--color-text-muted)" }}
+            >
+              <X size={11} aria-hidden="true" />
+            </button>
+          )}
 
           <button
             type="button"
@@ -1977,6 +2018,22 @@ export function WebpageView({
                 .catch((err) => setCommandError(String(err)));
             }}
           />
+        ) : coveringKind !== null ? (
+          <div
+            className="flex h-full w-full flex-col items-center justify-center gap-2 px-6 text-center"
+            style={{
+              background: "var(--color-bg-canvas)",
+              color: "var(--color-text-muted)",
+            }}
+          >
+            <Globe size={20} aria-hidden="true" style={{ color: "var(--color-accent)" }} />
+            <div className="max-w-full truncate text-[12px] font-medium" style={{ color: "var(--color-text-primary)" }}>
+              {activeTab.url}
+            </div>
+            <div className="text-[11px]">
+              {coveringKind === "layout" ? "Adjusting layout..." : "Menu open..."}
+            </div>
+          </div>
         ) : (
           activeRuntime.loading &&
           !activeRuntime.hasCommittedFirstPaint && (
