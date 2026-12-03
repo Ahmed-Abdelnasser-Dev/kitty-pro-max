@@ -4408,7 +4408,7 @@ checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
 
 [[package]]
 name = "tony-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -4418,7 +4418,7 @@ dependencies = [
 
 [[package]]
 name = "tony-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -4435,7 +4435,7 @@ dependencies = [
 
 [[package]]
 name = "tony-pty"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "portable-pty",
@@ -4448,7 +4448,7 @@ dependencies = [
 
 [[package]]
 name = "tony-the-cat-desktop"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
